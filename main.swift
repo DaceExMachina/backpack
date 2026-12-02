@@ -6,6 +6,7 @@ import IOKit.ps
 let LOW_BATTERY_PERCENT = 10
 let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
 let TICK: TimeInterval = 30
+let JOIN_TIMEOUT: TimeInterval = 5
 UserDefaults.standard.register(defaults: ["hotspot": "Flarp"])
 var hotspot: String {
 	get { UserDefaults.standard.string(forKey: "hotspot")! }
@@ -30,6 +31,11 @@ func stopReason(now: Date, endsAt: Date, thermal: ProcessInfo.ThermalState, seri
 
 @discardableResult
 func run(_ path: String, _ args: [String]) -> String {
+	run(path, args, timeout: nil) ?? ""
+}
+
+// nil when the command outlived its timeout and was killed.
+func run(_ path: String, _ args: [String], timeout: TimeInterval?) -> String? {
 	let process = Process()
 	let pipe = Pipe()
 	process.executableURL = URL(fileURLWithPath: path)
@@ -37,8 +43,14 @@ func run(_ path: String, _ args: [String]) -> String {
 	process.standardOutput = pipe
 	process.standardError = pipe
 	try? process.run()
+	if let timeout {
+		DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+			if process.isRunning { process.terminate() }
+		}
+	}
 	process.waitUntilExit()
-	return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+	let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+	return process.terminationReason == .uncaughtSignal ? nil : output
 }
 
 // pmset disablesleep is the only switch that survives a lid close without an external
@@ -78,12 +90,19 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	var seriousSince: Date?
 	var status: String?
 	var timer: Timer?
+	// The start row is a view, so clicking its buttons keeps the menu open and the row can
+	// swap to a spinner and then a check mark in place. A plain menu item closes on click.
+	let startButtons = NSStackView()
+	let progress = NSStackView()
+	let spinner = NSProgressIndicator()
+	let progressLabel = NSTextField(labelWithString: "")
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		// A crash mid-session leaves sleep disabled, so every launch starts from normal sleep.
 		if sleepDisabled() { _ = setSleepDisabled(false) }
 		NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
 		NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
+		buildStartRow()
 		refresh()
 	}
 
@@ -91,28 +110,108 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		if endsAt != nil { _ = setSleepDisabled(false) }
 	}
 
-	@objc func start(_ sender: NSMenuItem) {
-		guard onHotspot() || joinHotspot() else { return }
-		guard setSleepDisabled(true) else {
-			return warn("Couldn't turn off sleep", "The sudoers rule for pmset is missing. See the README's setup step.")
+	func buildStartRow() {
+		startButtons.addArrangedSubview(NSTextField(labelWithString: "Stay awake lid-closed"))
+		startButtons.addArrangedSubview(NSView())
+		for hours in [1, 2] {
+			let button = NSButton(title: "\(hours)h", target: self, action: #selector(start(_:)))
+			button.tag = hours
+			startButtons.addArrangedSubview(button)
 		}
-		endsAt = Date().addingTimeInterval(TimeInterval(sender.tag) * 3600)
-		status = "On \(hotspot)"
-		timer?.invalidate()
-		timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
-		check()
+		spinner.style = .spinning
+		spinner.controlSize = .small
+		progress.addArrangedSubview(spinner)
+		progress.addArrangedSubview(progressLabel)
+		progress.isHidden = true
+	}
+
+	func startRow() -> NSMenuItem {
+		let row = NSView(frame: NSRect(x: 0, y: 0, width: 270, height: 32))
+		for stack in [startButtons, progress] {
+			stack.removeFromSuperview()
+			stack.translatesAutoresizingMaskIntoConstraints = false
+			row.addSubview(stack)
+			NSLayoutConstraint.activate([
+				stack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 14),
+				stack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -14),
+				stack.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+			])
+		}
+		let entry = NSMenuItem()
+		entry.view = row
+		return entry
+	}
+
+	func showProgress(_ text: String, spinning: Bool) {
+		startButtons.isHidden = true
+		progress.isHidden = false
+		progressLabel.stringValue = text
+		spinner.isHidden = !spinning
+		if spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+	}
+
+	func resetStartRow() {
+		startButtons.isHidden = false
+		progress.isHidden = true
+		spinner.stopAnimation(nil)
+	}
+
+	@objc func start(_ sender: NSButton) {
+		let hours = sender.tag
+		if onHotspot() { return begin(hours: hours) }
+		showProgress("Joining \(hotspot)…", spinning: true)
+		joinHotspot { error in
+			if let error { return self.fail { self.warnJoinFailed(error) } }
+			self.begin(hours: hours)
+		}
+	}
+
+	func begin(hours: Int) {
+		guard setSleepDisabled(true) else {
+			return fail { self.warn("Couldn't turn off sleep", "The sudoers rule for pmset is missing. See the README's setup step.") }
+		}
+		let ends = Date().addingTimeInterval(TimeInterval(hours) * 3600)
+		showProgress("✓ Awake until \(ends.formatted(date: .omitted, time: .shortened))", spinning: false)
+		DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+			self.item.menu?.cancelTracking()
+			self.endsAt = ends
+			self.status = "On \(hotspot)"
+			self.timer?.invalidate()
+			self.timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
+			self.resetStartRow()
+			self.check()
+		}
+	}
+
+	func fail(_ explain: @escaping () -> Void) {
+		item.menu?.cancelTracking()
+		resetStartRow()
+		refresh()
+		// Let the menu finish closing before a modal alert takes over the run loop.
+		DispatchQueue.main.async(execute: explain)
 	}
 
 	@objc func stopNow() { stop(.manual) }
 
-	// networksetup prints nothing on success and the reason on failure, still exiting 0.
-	@discardableResult
-	func joinHotspot() -> Bool {
-		let error = run("/usr/sbin/networksetup", ["-setairportnetwork", "en0", hotspot]).trimmingCharacters(in: .whitespacesAndNewlines)
-		if !error.isEmpty {
-			warn("Couldn't find \(hotspot)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)")
+	@objc func reenableSleep() {
+		_ = setSleepDisabled(false)
+		refresh()
+	}
+
+	// Calls back on the main thread with nil on success. networksetup prints nothing on
+	// success and the reason on failure (exiting 0 either way), and takes about 15 seconds
+	// to report a missing network, so it runs off the main thread with a cap.
+	func joinHotspot(_ done: @escaping (_ error: String?) -> Void) {
+		let name = hotspot
+		DispatchQueue.global().async {
+			let output = run("/usr/sbin/networksetup", ["-setairportnetwork", "en0", name], timeout: JOIN_TIMEOUT)
+			let error = output.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? "No answer after \(Int(JOIN_TIMEOUT)) seconds."
+			DispatchQueue.main.async { done(error.isEmpty ? nil : error) }
 		}
-		return error.isEmpty
+	}
+
+	func warnJoinFailed(_ error: String) {
+		warn("Couldn't join \(hotspot)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)", symbol: "wifi.exclamationmark")
 	}
 
 	@objc func chooseHotspot() {
@@ -125,6 +224,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		alert.addButton(withTitle: "Save")
 		alert.addButton(withTitle: "Cancel")
 		alert.window.initialFirstResponder = field
+		alert.icon = NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)
 		NSApp.activate(ignoringOtherApps: true)
 		guard alert.runModal() == .alertFirstButtonReturn else { return }
 		let name = field.stringValue.trimmingCharacters(in: .whitespaces)
@@ -133,8 +233,10 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		refresh()
 	}
 
-	func warn(_ title: String, _ text: String) {
+	// An unbundled app has no icon of its own, so alerts would show a generic one.
+	func warn(_ title: String, _ text: String, symbol: String = "backpack") {
 		let alert = NSAlert()
+		alert.icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
 		alert.messageText = title
 		alert.informativeText = text
 		NSApp.activate(ignoringOtherApps: true)
@@ -149,7 +251,10 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		run("/usr/sbin/networksetup", ["-setairportpower", "en0", "off"])
 		run("/usr/sbin/networksetup", ["-setairportpower", "en0", "on"])
 		DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
-			if run("/usr/sbin/ipconfig", ["getifaddr", "en0"]).isEmpty { self.joinHotspot() }
+			guard run("/usr/sbin/ipconfig", ["getifaddr", "en0"]).isEmpty else { return }
+			self.joinHotspot { error in
+				if let error { self.warnJoinFailed(error) }
+			}
 		}
 	}
 
@@ -189,13 +294,12 @@ final class Backpack: NSObject, NSApplicationDelegate {
 			let minutes = max(0, Int(endsAt.timeIntervalSinceNow / 60))
 			item.button?.title = " \(minutes / 60):\(String(format: "%02d", minutes % 60))"
 			menu.addItem(withTitle: "Lid-closed awake until \(endsAt.formatted(date: .omitted, time: .shortened))", action: nil, keyEquivalent: "")
-			menu.addItem(withTitle: "Stop now", action: #selector(stopNow), keyEquivalent: "").target = self
+			menu.addItem(withTitle: "Stop and re-enable sleep", action: #selector(stopNow), keyEquivalent: "").target = self
 		} else {
 			item.button?.title = ""
-			for hours in [1, 2] {
-				let entry = menu.addItem(withTitle: "Stay awake lid-closed for \(hours)h", action: #selector(start(_:)), keyEquivalent: "")
-				entry.tag = hours
-				entry.target = self
+			menu.addItem(startRow())
+			if sleepDisabled() {
+				menu.addItem(withTitle: "Re-enable sleep (it's off outside a session)", action: #selector(reenableSleep), keyEquivalent: "").target = self
 			}
 		}
 		if let status {

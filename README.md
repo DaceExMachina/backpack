@@ -17,4 +17,4 @@ sudo install -m 440 sudoers /etc/sudoers.d/backpack && sudo visudo -c
 `./build` compiles, runs the self-check, and installs a login item.
 
 If the app crashes mid-session, sleep stays disabled until it relaunches (it resets on launch),
-or run `sudo pmset -a disablesleep 0`.
+or use "Re-enable sleep" in the menu, or run `sudo pmset -a disablesleep 0`.
