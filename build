@@ -2,21 +2,31 @@
 # Builds Backpack and installs a login item for it.
 set -e
 cd "$(dirname "$0")"
-swiftc -O main.swift -o backpack
-./backpack --selftest
+APP="$PWD/Backpack.app"
+mkdir -p "$APP/Contents/MacOS"
+cp Info.plist "$APP/Contents/Info.plist"
+swiftc -O main.swift -o "$APP/Contents/MacOS/Backpack"
+# A stable signature keeps the Location and keychain permissions across rebuilds.
+codesign --force --sign "Apple Development" "$APP"
+"$APP/Contents/MacOS/Backpack" --selftest
 PLIST="$HOME/Library/LaunchAgents/com.dace.backpack.plist"
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 	<key>Label</key><string>com.dace.backpack</string>
-	<key>ProgramArguments</key><array><string>$PWD/backpack</string></array>
+	<key>ProgramArguments</key><array><string>$APP/Contents/MacOS/Backpack</string></array>
 	<key>RunAtLoad</key><true/>
 	<key>AbandonProcessGroup</key><true/>
 	<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/><key>Crashed</key><true/></dict>
 </dict></plist>
 PL
 launchctl bootout "gui/$(id -u)/com.dace.backpack" 2>/dev/null || true
+# bootout returns before the job is gone, and bootstrap fails while it's still there.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	launchctl print "gui/$(id -u)/com.dace.backpack" >/dev/null 2>&1 || break
+	sleep 1
+done
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 launchctl kickstart -k "gui/$(id -u)/com.dace.backpack"
 echo "Backpack running. Sudoers installed: $(sudo -n /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1 && echo yes || echo 'no, see README')"

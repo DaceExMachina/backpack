@@ -1,12 +1,14 @@
 // Backpack: a menu bar switch that lets the Mac stay awake with the lid closed for a
 // set time, then hands sleep back. Heat or a low battery ends the session early.
 import AppKit
+import CoreLocation
+import CoreWLAN
 import IOKit.ps
+import Security
 
 let LOW_BATTERY_PERCENT = 10
 let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
 let TICK: TimeInterval = 30
-let JOIN_TIMEOUT: TimeInterval = 30
 UserDefaults.standard.register(defaults: ["hotspot": "Flarp"])
 var hotspot: String {
 	get { UserDefaults.standard.string(forKey: "hotspot")! }
@@ -57,23 +59,39 @@ func lidClosed() -> Bool {
 	run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).contains("\"AppleClamshellState\" = Yes")
 }
 
-// The hotspot is recognised by its router's hardware address: macOS hides network names
-// from apps without Location permission, and hotspot address ranges vary by phone.
-func router() -> String? {
-	let route = run("/sbin/route", ["-n", "get", "default"])
-	guard route.contains("interface: en0"),
-		let gateway = route.firstMatch(of: #/gateway: (\S+)/#)?.1,
-		let mac = run("/usr/sbin/arp", ["-n", String(gateway)]).firstMatch(of: #/ at ([0-9a-f:]+) /#)?.1 else { return nil }
-	return String(mac)
+// nil without Location permission, which macOS requires for reading network names.
+func currentNetwork() -> String? { CWWiFiClient.shared().interface()?.ssid() }
+
+func onHotspot() -> Bool { currentNetwork() == hotspot }
+
+// The hotspot's password in the login keychain. macOS's own copy is in the System keychain,
+// which asks for an admin password on every read.
+func passwordQuery(_ name: String) -> [CFString: Any] {
+	[kSecClass: kSecClassGenericPassword, kSecAttrService: "Backpack hotspot", kSecAttrAccount: name]
 }
 
-var hotspotRouter: String? {
-	get { UserDefaults.standard.string(forKey: "hotspotRouter") }
-	set { UserDefaults.standard.set(newValue, forKey: "hotspotRouter") }
+func savedPassword(_ name: String) -> String? {
+	var result: CFTypeRef?
+	let query = passwordQuery(name).merging([kSecReturnData: true]) { $1 }
+	guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+	return String(decoding: data, as: UTF8.self)
 }
 
-func onHotspot() -> Bool {
-	hotspotRouter != nil && router() == hotspotRouter
+func savePassword(_ password: String, for name: String) -> OSStatus {
+	SecItemDelete(passwordQuery(name) as CFDictionary)
+	return SecItemAdd(passwordQuery(name).merging([kSecValueData: Data(password.utf8)]) { $1 } as CFDictionary, nil)
+}
+
+// networksetup would be the obvious way to join, but it joins a saved network without its
+// password, which WPA3 rejects (-3900), and first runs a throttled scan of 15 to 28 seconds.
+func join(_ name: String, password: String) throws {
+	guard let wifi = CWWiFiClient.shared().interface() else { throw CocoaError(.featureUnsupported) }
+	if let network = wifi.cachedScanResults()?.first(where: { $0.ssid == name }),
+		(try? wifi.associate(to: network, password: password)) != nil { return }
+	guard let network = try wifi.scanForNetworks(withName: name).first else {
+		throw NSError(domain: "Backpack", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't find \(name) nearby."])
+	}
+	try wifi.associate(to: network, password: password)
 }
 
 func batteryStatus() -> (percent: Int?, onBattery: Bool) {
@@ -88,6 +106,7 @@ func batteryStatus() -> (percent: Int?, onBattery: Bool) {
 }
 
 final class Backpack: NSObject, NSApplicationDelegate {
+	let location = CLLocationManager()
 	let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 	var endsAt: Date?
 	var seriousSince: Date?
@@ -104,6 +123,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		// A crash mid-session leaves sleep disabled, so every launch starts from normal sleep.
 		if sleepDisabled() { _ = setSleepDisabled(false) }
 		startWatchdog()
+		location.requestWhenInUseAuthorization()
 		NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
 		NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
 		buildStartRow()
@@ -171,7 +191,11 @@ final class Backpack: NSObject, NSApplicationDelegate {
 
 	@objc func start(_ sender: NSButton) {
 		let hours = sender.tag
+		guard location.authorizationStatus == .authorizedAlways else {
+			return fail { self.warn("Backpack needs Location access", "macOS only lets apps see Wi-Fi names with it. Turn Backpack on in System Settings → Privacy & Security → Location Services.", symbol: "wifi.exclamationmark") }
+		}
 		if onHotspot() { return begin(hours: hours) }
+		guard savedPassword(hotspot) != nil else { return fail { self.chooseHotspot() } }
 		showProgress("Joining \(hotspot)…", spinning: true)
 		joinHotspot { error in
 			if let error { return self.fail { self.warnJoinFailed(error) } }
@@ -211,52 +235,47 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		refresh()
 	}
 
-	// Calls back on the main thread with nil on success. networksetup can take ~30 seconds
-	// and report -3900 tmpErr even when the join goes through, and macOS may fall back to
-	// the previous network mid-join, so success is a new router appearing, which is then
-	// remembered as the hotspot's.
+	// Calls back on the main thread with nil on success.
 	func joinHotspot(_ done: @escaping (_ error: String?) -> Void) {
-		let previous = router()
-		let join = Process()
-		join.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
-		join.arguments = ["-setairportnetwork", "en0", hotspot]
-		join.standardOutput = FileHandle.nullDevice
-		join.standardError = FileHandle.nullDevice
-		try? join.run()
-		DispatchQueue.global().async {
-			let deadline = Date().addingTimeInterval(JOIN_TIMEOUT)
-			var joined: String?
-			while Date() < deadline, joined == nil {
-				Thread.sleep(forTimeInterval: 0.5)
-				if let current = router(), current != previous { joined = current }
-			}
-			if let joined { hotspotRouter = joined }
-			if join.isRunning { join.terminate() }
-			DispatchQueue.main.async { done(joined != nil ? nil : "No hotspot connection after \(Int(JOIN_TIMEOUT)) seconds.") }
+		let name = hotspot
+		DispatchQueue.global(qos: .userInitiated).async {
+			var failure: String?
+			do { try join(name, password: savedPassword(name) ?? "") } catch { failure = error.localizedDescription }
+			DispatchQueue.main.async { done(failure) }
 		}
 	}
 
 	func warnJoinFailed(_ error: String) {
-		warn("Couldn't join \(hotspot)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)", symbol: "wifi.exclamationmark")
+		warn("Couldn't join \(hotspot)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again. If the password changed, update it under Hotspot in the menu.\n\n\(error)", symbol: "wifi.exclamationmark")
 	}
 
 	@objc func chooseHotspot() {
 		let alert = NSAlert()
-		alert.messageText = "Hotspot network name"
-		alert.informativeText = "Backpack joins this network when a session starts."
+		alert.messageText = "Hotspot"
+		alert.informativeText = "Backpack joins this network when a session starts. The password is kept in your login keychain; leave it blank to keep the saved one."
 		let field = NSTextField(string: hotspot)
-		field.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
-		alert.accessoryView = field
+		let passwordField = NSSecureTextField(string: "")
+		field.placeholderString = "Network name"
+		passwordField.placeholderString = "Password"
+		field.frame = NSRect(x: 0, y: 32, width: 240, height: 24)
+		passwordField.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
+		let fields = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 56))
+		fields.addSubview(field)
+		fields.addSubview(passwordField)
+		alert.accessoryView = fields
 		alert.addButton(withTitle: "Save")
 		alert.addButton(withTitle: "Cancel")
-		alert.window.initialFirstResponder = field
+		alert.window.initialFirstResponder = passwordField
 		alert.icon = NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)
 		NSApp.activate(ignoringOtherApps: true)
 		guard alert.runModal() == .alertFirstButtonReturn else { return }
 		let name = field.stringValue.trimmingCharacters(in: .whitespaces)
 		guard !name.isEmpty else { return }
-		if name != hotspot { hotspotRouter = nil }
 		hotspot = name
+		if !passwordField.stringValue.isEmpty {
+			let saved = savePassword(passwordField.stringValue, for: name)
+			if saved != errSecSuccess { warn("Couldn't save the password", "Keychain error \(saved).") }
+		}
 		refresh()
 	}
 
