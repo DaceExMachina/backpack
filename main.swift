@@ -6,7 +6,11 @@ import IOKit.ps
 let LOW_BATTERY_PERCENT = 10
 let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
 let TICK: TimeInterval = 30
-let HOTSPOT = "Flarp"
+UserDefaults.standard.register(defaults: ["hotspot": "Flarp"])
+var hotspot: String {
+	get { UserDefaults.standard.string(forKey: "hotspot")! }
+	set { UserDefaults.standard.set(newValue, forKey: "hotspot") }
+}
 
 enum StopReason: String {
 	case timeUp = "time's up"
@@ -93,7 +97,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 			return warn("Couldn't turn off sleep", "The sudoers rule for pmset is missing. See the README's setup step.")
 		}
 		endsAt = Date().addingTimeInterval(TimeInterval(sender.tag) * 3600)
-		status = "On \(HOTSPOT)"
+		status = "On \(hotspot)"
 		timer?.invalidate()
 		timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
 		check()
@@ -104,11 +108,29 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	// networksetup prints nothing on success and the reason on failure, still exiting 0.
 	@discardableResult
 	func joinHotspot() -> Bool {
-		let error = run("/usr/sbin/networksetup", ["-setairportnetwork", "en0", HOTSPOT]).trimmingCharacters(in: .whitespacesAndNewlines)
+		let error = run("/usr/sbin/networksetup", ["-setairportnetwork", "en0", hotspot]).trimmingCharacters(in: .whitespacesAndNewlines)
 		if !error.isEmpty {
-			warn("Couldn't find \(HOTSPOT)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)")
+			warn("Couldn't find \(hotspot)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)")
 		}
 		return error.isEmpty
+	}
+
+	@objc func chooseHotspot() {
+		let alert = NSAlert()
+		alert.messageText = "Hotspot network name"
+		alert.informativeText = "Backpack joins this network when a session starts."
+		let field = NSTextField(string: hotspot)
+		field.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
+		alert.accessoryView = field
+		alert.addButton(withTitle: "Save")
+		alert.addButton(withTitle: "Cancel")
+		alert.window.initialFirstResponder = field
+		NSApp.activate(ignoringOtherApps: true)
+		guard alert.runModal() == .alertFirstButtonReturn else { return }
+		let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+		guard !name.isEmpty else { return }
+		hotspot = name
+		refresh()
 	}
 
 	func warn(_ title: String, _ text: String) {
@@ -181,6 +203,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 			menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
 		}
 		menu.addItem(.separator())
+		menu.addItem(withTitle: "Hotspot: \(hotspot)…", action: #selector(chooseHotspot), keyEquivalent: "").target = self
 		menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 		item.menu = menu
 	}
