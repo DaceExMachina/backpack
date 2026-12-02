@@ -5,6 +5,10 @@ It ends the session early and sleeps the Mac (if the lid is shut) when:
 - macOS reports thermal state `critical`, or `serious` for 3 minutes straight
 - the battery is at 10% or below and not charging
 
+The menu also has "Join hotspot (Flarp)", which warns if the phone isn't broadcasting.
+When the screen wakes while on the iPhone hotspot (172.20.10.x), it cycles Wi-Fi so auto-join
+can pick a known network, and rejoins Flarp if nothing connects within 20 seconds.
+
 ## Setup (once)
 ```
 sudo install -m 440 sudoers /etc/sudoers.d/backpack && sudo visudo -c

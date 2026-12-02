@@ -6,6 +6,7 @@ import IOKit.ps
 let LOW_BATTERY_PERCENT = 10
 let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
 let TICK: TimeInterval = 30
+let HOTSPOT = "Flarp"
 
 enum StopReason: String {
 	case timeUp = "time's up"
@@ -51,6 +52,11 @@ func lidClosed() -> Bool {
 	run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).contains("\"AppleClamshellState\" = Yes")
 }
 
+// iPhone Personal Hotspot always hands out addresses in 172.20.10.0/28.
+func onHotspot() -> Bool {
+	run("/usr/sbin/ipconfig", ["getifaddr", "en0"]).hasPrefix("172.20.10.")
+}
+
 func batteryStatus() -> (percent: Int?, onBattery: Bool) {
 	let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
 	let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
@@ -66,13 +72,14 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 	var endsAt: Date?
 	var seriousSince: Date?
-	var lastStop: String?
+	var status: String?
 	var timer: Timer?
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		// A crash mid-session leaves sleep disabled, so every launch starts from normal sleep.
 		if sleepDisabled() { _ = setSleepDisabled(false) }
 		NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+		NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
 		refresh()
 	}
 
@@ -82,17 +89,42 @@ final class Backpack: NSObject, NSApplicationDelegate {
 
 	@objc func start(_ sender: NSMenuItem) {
 		guard setSleepDisabled(true) else {
-			lastStop = "couldn't disable sleep (sudoers line missing?)"
+			status = "couldn't disable sleep (sudoers line missing?)"
 			return refresh()
 		}
 		endsAt = Date().addingTimeInterval(TimeInterval(sender.tag) * 3600)
-		lastStop = nil
+		status = nil
 		timer?.invalidate()
 		timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
 		check()
 	}
 
 	@objc func stopNow() { stop(.manual) }
+
+	// networksetup prints nothing on success and the reason on failure.
+	@objc func joinHotspot() {
+		let error = run("/usr/sbin/networksetup", ["-setairportnetwork", "en0", HOTSPOT]).trimmingCharacters(in: .whitespacesAndNewlines)
+		status = error.isEmpty ? "Joined \(HOTSPOT)" : "Couldn't join \(HOTSPOT)"
+		refresh()
+		guard !error.isEmpty else { return }
+		let alert = NSAlert()
+		alert.messageText = "Couldn't find \(HOTSPOT)"
+		alert.informativeText = "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)"
+		NSApp.activate(ignoringOtherApps: true)
+		alert.runModal()
+	}
+
+	// Fires on lid open whether or not the Mac actually slept. A scan for nearby known
+	// networks needs Location permission (macOS hides SSIDs without it), so instead cycle
+	// Wi-Fi and let auto-join pick: it takes a known network over the hotspot when one is near.
+	@objc func screensWoke() {
+		guard onHotspot() else { return }
+		run("/usr/sbin/networksetup", ["-setairportpower", "en0", "off"])
+		run("/usr/sbin/networksetup", ["-setairportpower", "en0", "on"])
+		DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+			if run("/usr/sbin/ipconfig", ["getifaddr", "en0"]).isEmpty { self.joinHotspot() }
+		}
+	}
 
 	@objc func thermalChanged() {
 		DispatchQueue.main.async { self.check() }
@@ -115,7 +147,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		endsAt = nil
 		seriousSince = nil
 		_ = setSleepDisabled(false)
-		lastStop = "Last session: \(reason.rawValue) at \(Date().formatted(date: .omitted, time: .shortened))"
+		status = "Last session: \(reason.rawValue) at \(Date().formatted(date: .omitted, time: .shortened))"
 		// Re-enabling sleep doesn't act on a lid that was closed earlier, so sleep explicitly.
 		if lidClosed() { run("/usr/bin/pmset", ["sleepnow"]) }
 		refresh()
@@ -136,9 +168,10 @@ final class Backpack: NSObject, NSApplicationDelegate {
 				entry.target = self
 			}
 		}
-		if let lastStop {
+		menu.addItem(withTitle: "Join hotspot (\(HOTSPOT))", action: #selector(joinHotspot), keyEquivalent: "").target = self
+		if let status {
 			menu.addItem(.separator())
-			menu.addItem(withTitle: lastStop, action: nil, keyEquivalent: "")
+			menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
 		}
 		menu.addItem(.separator())
 		menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
