@@ -97,12 +97,13 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		timer?.invalidate()
 		timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
 		check()
+		if !onHotspot() { joinHotspot() }
 	}
 
 	@objc func stopNow() { stop(.manual) }
 
 	// networksetup prints nothing on success and the reason on failure.
-	@objc func joinHotspot() {
+	func joinHotspot() {
 		let error = run("/usr/sbin/networksetup", ["-setairportnetwork", "en0", HOTSPOT]).trimmingCharacters(in: .whitespacesAndNewlines)
 		status = error.isEmpty ? "Joined \(HOTSPOT)" : "Couldn't join \(HOTSPOT)"
 		refresh()
@@ -171,7 +172,6 @@ final class Backpack: NSObject, NSApplicationDelegate {
 				entry.target = self
 			}
 		}
-		menu.addItem(withTitle: "Join hotspot (\(HOTSPOT))", action: #selector(joinHotspot), keyEquivalent: "").target = self
 		if let status {
 			menu.addItem(.separator())
 			menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
