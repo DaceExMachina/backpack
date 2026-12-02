@@ -94,6 +94,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 
 	@objc func start(_ sender: NSButton) {
 		let hours = sender.tag
+		guard !hotspot.isEmpty else { return fail { self.chooseHotspot() } }
 		showProgress("Joining \(hotspot)…", spinning: true)
 		joinHotspot { error in
 			if let error { return self.fail { self.warnJoinFailed(error) } }
@@ -277,7 +278,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 			menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
 		}
 		menu.addItem(.separator())
-		let hotspotItem = menu.addItem(withTitle: "Hotspot: \(hotspot)…", action: #selector(chooseHotspot), keyEquivalent: "")
+		let hotspotItem = menu.addItem(withTitle: hotspot.isEmpty ? "Choose hotspot…" : "Hotspot: \(hotspot)…", action: #selector(chooseHotspot), keyEquivalent: "")
 		hotspotItem.target = self
 		hotspotItem.image = NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)
 		menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

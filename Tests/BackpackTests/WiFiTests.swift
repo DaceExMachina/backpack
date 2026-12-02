@@ -28,107 +28,107 @@ final class FakeWiFi: WiFi {
 }
 
 struct JoinTests {
-	let flarp = Network(name: "Flarp", signal: -40)
+	let phone = Network(name: "phone", signal: -40)
 
 	@Test func alreadyOnItDoesNothing() throws {
-		let wifi = FakeWiFi(on: "Flarp")
-		try joinSaved("Flarp", on: wifi)
+		let wifi = FakeWiFi(on: "phone")
+		try joinSaved("phone", on: wifi)
 		#expect(wifi.scans.isEmpty && wifi.joined.isEmpty)
 	}
 
 	@Test func joinsFromTheCacheWithoutScanning() throws {
 		let wifi = FakeWiFi(on: "home")
-		wifi.cached = [flarp]
-		try joinSaved("Flarp", on: wifi)
+		wifi.cached = [phone]
+		try joinSaved("phone", on: wifi)
 		#expect(wifi.scans == ["cache"])
-		#expect(wifi.current == "Flarp")
+		#expect(wifi.current == "phone")
 	}
 
 	@Test func scansWhenTheCachedJoinFails() throws {
 		let wifi = FakeWiFi(on: "home")
-		wifi.cached = [flarp]
-		wifi.freshScans = [[flarp]]
+		wifi.cached = [phone]
+		wifi.freshScans = [[phone]]
 		wifi.failingJoins = 1
-		try joinSaved("Flarp", on: wifi)
+		try joinSaved("phone", on: wifi)
 		#expect(wifi.scans == ["cache", "fresh"])
-		#expect(wifi.current == "Flarp")
+		#expect(wifi.current == "phone")
 	}
 
 	@Test func scansAgainWhenOneScanMissesIt() throws {
 		let wifi = FakeWiFi(on: "home")
-		wifi.freshScans = [[], [flarp]]
-		try joinSaved("Flarp", on: wifi)
+		wifi.freshScans = [[], [phone]]
+		try joinSaved("phone", on: wifi)
 		#expect(wifi.scans == ["cache", "fresh", "fresh"])
-		#expect(wifi.current == "Flarp")
+		#expect(wifi.current == "phone")
 	}
 
 	@Test func givesUpAfterTwoScansAndStaysPut() {
 		let wifi = FakeWiFi(on: "home")
-		#expect(throws: WiFiError.self) { try joinSaved("Flarp", on: wifi) }
+		#expect(throws: WiFiError.self) { try joinSaved("phone", on: wifi) }
 		#expect(wifi.scans == ["cache", "fresh", "fresh"])
 		#expect(wifi.joined.isEmpty && wifi.current == "home")
 	}
 
 	@Test func failsWhenTheJoinFails() {
 		let wifi = FakeWiFi(on: "home")
-		wifi.freshScans = [[flarp]]
+		wifi.freshScans = [[phone]]
 		wifi.failingJoins = 1
-		#expect(throws: WiFiError.self) { try joinSaved("Flarp", on: wifi) }
+		#expect(throws: WiFiError.self) { try joinSaved("phone", on: wifi) }
 	}
 
-	@Test(arguments: [Network(name: "Flarp", saved: false), Network(name: "Flarp", isOpen: true), Network(name: "Flarp", isOWE: true)])
+	@Test(arguments: [Network(name: "phone", saved: false), Network(name: "phone", isOpen: true), Network(name: "phone", isOWE: true)])
 	func neverJoinsAnUnsavedOrOpenCopy(of copy: Network) {
 		let wifi = FakeWiFi(on: "home")
 		wifi.cached = [copy]
 		wifi.freshScans = [[copy], [copy]]
-		#expect(throws: WiFiError.self) { try joinSaved("Flarp", on: wifi) }
+		#expect(throws: WiFiError.self) { try joinSaved("phone", on: wifi) }
 		#expect(wifi.joined.isEmpty)
 	}
 }
 
 struct LeaveTests {
-	let flarp = Network(name: "Flarp", signal: -10)
+	let phone = Network(name: "phone", signal: -10)
 
 	@Test func joinsTheStrongestOtherSavedNetwork() throws {
-		let wifi = FakeWiFi(on: "Flarp")
-		wifi.freshScans = [[flarp, Network(name: "weak", signal: -80), Network(name: "home", signal: -40)]]
-		#expect(try leave("Flarp", on: wifi))
+		let wifi = FakeWiFi(on: "phone")
+		wifi.freshScans = [[phone, Network(name: "weak", signal: -80), Network(name: "home", signal: -40)]]
+		#expect(try leave("phone", on: wifi))
 		#expect(wifi.current == "home")
 	}
 
 	@Test func staysWhenNothingElseIsInRange() throws {
-		let wifi = FakeWiFi(on: "Flarp")
-		wifi.freshScans = [[flarp]]
-		#expect(try !leave("Flarp", on: wifi))
-		#expect(wifi.joined.isEmpty && wifi.current == "Flarp")
+		let wifi = FakeWiFi(on: "phone")
+		wifi.freshScans = [[phone]]
+		#expect(try !leave("phone", on: wifi))
+		#expect(wifi.joined.isEmpty && wifi.current == "phone")
 	}
 
 	@Test func ignoresTheCache() throws {
-		let wifi = FakeWiFi(on: "Flarp")
+		let wifi = FakeWiFi(on: "phone")
 		wifi.cached = [Network(name: "home")]
-		#expect(try !leave("Flarp", on: wifi))
+		#expect(try !leave("phone", on: wifi))
 		#expect(wifi.scans == ["fresh"])
 	}
 
 	@Test(arguments: [Network(name: "cafe", saved: false), Network(name: "cafe", isOpen: true), Network(name: "cafe", isOWE: true), Network(name: "cafe", autoJoinOff: true)])
 	func neverLeavesForAnUnwantedNetwork(_ cafe: Network) throws {
-		let wifi = FakeWiFi(on: "Flarp")
-		wifi.freshScans = [[flarp, cafe]]
-		#expect(try !leave("Flarp", on: wifi))
+		let wifi = FakeWiFi(on: "phone")
+		wifi.freshScans = [[phone, cafe]]
+		#expect(try !leave("phone", on: wifi))
 		#expect(wifi.joined.isEmpty)
 	}
 
 	@Test func leavesAlreadyElsewhereAlone() throws {
 		let wifi = FakeWiFi(on: "work")
 		wifi.freshScans = [[Network(name: "home")]]
-		#expect(try !leave("Flarp", on: wifi))
+		#expect(try !leave("phone", on: wifi))
 		#expect(wifi.joined.isEmpty)
 	}
 
 	@Test func reportsAFailedJoin() {
-		let wifi = FakeWiFi(on: "Flarp")
+		let wifi = FakeWiFi(on: "phone")
 		wifi.freshScans = [[Network(name: "home")]]
 		wifi.failingJoins = 1
-		#expect(throws: WiFiError.self) { try leave("Flarp", on: wifi) }
+		#expect(throws: WiFiError.self) { try leave("phone", on: wifi) }
 	}
 }

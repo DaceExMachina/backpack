@@ -3,7 +3,7 @@ import AppKit
 import IOKit.ps
 
 var hotspot: String {
-	get { UserDefaults.standard.string(forKey: "hotspot") ?? "Flarp" }
+	get { UserDefaults.standard.string(forKey: "hotspot") ?? "" }
 	set { UserDefaults.standard.set(newValue, forKey: "hotspot") }
 }
 

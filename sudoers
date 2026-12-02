@@ -1,2 +1,2 @@
 # Lets Backpack toggle lid-closed sleep without a password, and nothing else.
-dace ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1
+%admin ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1

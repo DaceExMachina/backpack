@@ -8,8 +8,7 @@ cp Info.plist "$APP/Contents/Info.plist"
 swift test
 swift build -c release
 cp .build/release/Backpack "$APP/Contents/MacOS/Backpack"
-# A stable signature keeps permissions across rebuilds.
-codesign --force --sign "Apple Development" "$APP"
+codesign --force --sign - "$APP"
 PLIST="$HOME/Library/LaunchAgents/com.dace.backpack.plist"
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
