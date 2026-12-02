@@ -298,7 +298,9 @@ final class Backpack: NSObject, NSApplicationDelegate {
 			menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
 		}
 		menu.addItem(.separator())
-		menu.addItem(withTitle: "Hotspot: \(hotspot)…", action: #selector(chooseHotspot), keyEquivalent: "").target = self
+		let hotspotItem = menu.addItem(withTitle: "Hotspot: \(hotspot)…", action: #selector(chooseHotspot), keyEquivalent: "")
+		hotspotItem.target = self
+		hotspotItem.image = NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)
 		menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 		item.menu = menu
 	}
