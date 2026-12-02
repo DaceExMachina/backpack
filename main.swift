@@ -94,6 +94,13 @@ func join(_ name: String, password: String) throws {
 	try wifi.associate(to: network, password: password)
 }
 
+// Blocks while scanning.
+func knownNetworkNearby() -> Bool {
+	guard let wifi = CWWiFiClient.shared().interface(), let profiles = wifi.configuration()?.networkProfiles.array as? [CWNetworkProfile] else { return false }
+	let known = Set(profiles.compactMap(\.ssid)).subtracting([hotspot])
+	return (try? wifi.scanForNetworks(withName: nil))?.contains { known.contains($0.ssid ?? "") } ?? false
+}
+
 func batteryStatus() -> (percent: Int?, onBattery: Bool) {
 	let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
 	let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
@@ -289,17 +296,19 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		alert.runModal()
 	}
 
-	// Fires on lid open whether or not the Mac actually slept. A scan for nearby known
-	// networks needs Location permission (macOS hides SSIDs without it), so instead cycle
-	// Wi-Fi and let auto-join pick: it takes a known network over the hotspot when one is near.
+	// Fires on lid open whether or not the Mac actually slept. Leaves the hotspot only when
+	// another known network is in range, then lets macOS join it with its own saved password.
+	// Cycling Wi-Fi power would drop the connection even with nowhere else to go.
 	@objc func screensWoke() {
 		guard onHotspot() else { return }
-		run("/usr/sbin/networksetup", ["-setairportpower", "en0", "off"])
-		run("/usr/sbin/networksetup", ["-setairportpower", "en0", "on"])
-		DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
-			guard run("/usr/sbin/ipconfig", ["getifaddr", "en0"]).isEmpty else { return }
-			self.joinHotspot { error in
-				if let error { self.warnJoinFailed(error) }
+		DispatchQueue.global(qos: .userInitiated).async {
+			guard knownNetworkNearby(), onHotspot() else { return }
+			CWWiFiClient.shared().interface()?.disassociate()
+			DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+				guard run("/usr/sbin/ipconfig", ["getifaddr", "en0"]).isEmpty else { return }
+				self.joinHotspot { error in
+					if let error { self.warnJoinFailed(error) }
+				}
 			}
 		}
 	}
