@@ -142,7 +142,10 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		return entry
 	}
 
+	// Mirrored in the menu bar, since the menu may be closed by the time the join finishes.
 	func showProgress(_ text: String, spinning: Bool) {
+		item.button?.image = NSImage(systemSymbolName: spinning ? "backpack" : "backpack.fill", accessibilityDescription: "Backpack")
+		item.button?.title = spinning ? " Joining…" : " ✓"
 		startButtons.isHidden = true
 		progress.isHidden = false
 		progressLabel.stringValue = text
