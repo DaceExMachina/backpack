@@ -100,10 +100,20 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		// A crash mid-session leaves sleep disabled, so every launch starts from normal sleep.
 		if sleepDisabled() { _ = setSleepDisabled(false) }
+		startWatchdog()
 		NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
 		NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
 		buildStartRow()
 		refresh()
+	}
+
+	// launchd's crash relaunch waits on the crash reporter for a minute or more, so a
+	// separate process turns sleep back on within seconds of this one dying for any reason.
+	func startWatchdog() {
+		let watchdog = Process()
+		watchdog.executableURL = URL(fileURLWithPath: "/bin/sh")
+		watchdog.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 2; done; /usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0"]
+		try? watchdog.run()
 	}
 
 	func applicationWillTerminate(_ notification: Notification) {
