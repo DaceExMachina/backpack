@@ -57,9 +57,23 @@ func lidClosed() -> Bool {
 	run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).contains("\"AppleClamshellState\" = Yes")
 }
 
-// iPhone Personal Hotspot always hands out addresses in 172.20.10.0/28.
+// The hotspot is recognised by its router's hardware address: macOS hides network names
+// from apps without Location permission, and hotspot address ranges vary by phone.
+func router() -> String? {
+	let route = run("/sbin/route", ["-n", "get", "default"])
+	guard route.contains("interface: en0"),
+		let gateway = route.firstMatch(of: #/gateway: (\S+)/#)?.1,
+		let mac = run("/usr/sbin/arp", ["-n", String(gateway)]).firstMatch(of: #/ at ([0-9a-f:]+) /#)?.1 else { return nil }
+	return String(mac)
+}
+
+var hotspotRouter: String? {
+	get { UserDefaults.standard.string(forKey: "hotspotRouter") }
+	set { UserDefaults.standard.set(newValue, forKey: "hotspotRouter") }
+}
+
 func onHotspot() -> Bool {
-	run("/usr/sbin/ipconfig", ["getifaddr", "en0"]).hasPrefix("172.20.10.")
+	hotspotRouter != nil && router() == hotspotRouter
 }
 
 func batteryStatus() -> (percent: Int?, onBattery: Bool) {
@@ -198,9 +212,11 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	}
 
 	// Calls back on the main thread with nil on success. networksetup can take ~30 seconds
-	// and report -3900 tmpErr even when the join goes through, so success is getting a
-	// hotspot address, not its output.
+	// and report -3900 tmpErr even when the join goes through, and macOS may fall back to
+	// the previous network mid-join, so success is a new router appearing, which is then
+	// remembered as the hotspot's.
 	func joinHotspot(_ done: @escaping (_ error: String?) -> Void) {
+		let previous = router()
 		let join = Process()
 		join.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
 		join.arguments = ["-setairportnetwork", "en0", hotspot]
@@ -209,10 +225,14 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		try? join.run()
 		DispatchQueue.global().async {
 			let deadline = Date().addingTimeInterval(JOIN_TIMEOUT)
-			while Date() < deadline, !onHotspot() { Thread.sleep(forTimeInterval: 0.5) }
-			let joined = onHotspot()
+			var joined: String?
+			while Date() < deadline, joined == nil {
+				Thread.sleep(forTimeInterval: 0.5)
+				if let current = router(), current != previous { joined = current }
+			}
+			if let joined { hotspotRouter = joined }
 			if join.isRunning { join.terminate() }
-			DispatchQueue.main.async { done(joined ? nil : "No hotspot connection after \(Int(JOIN_TIMEOUT)) seconds.") }
+			DispatchQueue.main.async { done(joined != nil ? nil : "No hotspot connection after \(Int(JOIN_TIMEOUT)) seconds.") }
 		}
 	}
 
@@ -235,6 +255,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		guard alert.runModal() == .alertFirstButtonReturn else { return }
 		let name = field.stringValue.trimmingCharacters(in: .whitespaces)
 		guard !name.isEmpty else { return }
+		if name != hotspot { hotspotRouter = nil }
 		hotspot = name
 		refresh()
 	}
