@@ -6,7 +6,7 @@ It ends the session early and sleeps the Mac (if the lid is shut) when:
 - the battery is at 10% or below and not charging
 
 Starting a session joins your hotspot first (Flarp unless you change it under "Hotspot:" in the menu). If it's already on the hotspot the session starts right away. If it can't join, it warns you and the session doesn't start.
-When the screen wakes while on the hotspot, it scans for another saved network and joins the strongest one. With none in range it stays on the hotspot. It never joins an open network, or one this Mac hasn't saved, or one with "Automatically join this network" off.
+When the screen wakes while on the hotspot, or you pick "Stop and re-enable sleep", it scans for another saved network and joins the strongest one. With none in range it stays on the hotspot. It never joins an open network, or one this Mac hasn't saved, or one with "Automatically join this network" off.
 
 Joins use the password macOS already has, through Apple's private CoreWiFi framework. A macOS update may break that, and Backpack then warns that it can't join.
 

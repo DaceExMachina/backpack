@@ -68,6 +68,8 @@ func batteryStatus() -> (percent: Int?, onBattery: Bool) {
 }
 
 final class Backpack: NSObject, NSApplicationDelegate {
+	// Serial, so a session started while still leaving the hotspot joins it after that finishes.
+	let wifiQueue = DispatchQueue(label: "wifi", qos: .userInitiated)
 	let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 	var endsAt: Date?
 	var seriousSince: Date?
@@ -151,7 +153,6 @@ final class Backpack: NSObject, NSApplicationDelegate {
 
 	@objc func start(_ sender: NSButton) {
 		let hours = sender.tag
-		if currentNetwork() == hotspot { return begin(hours: hours) }
 		showProgress("Joining \(hotspot)…", spinning: true)
 		joinHotspot { error in
 			if let error { return self.fail { self.warnJoinFailed(error) } }
@@ -184,17 +185,20 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		DispatchQueue.main.async(execute: explain)
 	}
 
-	@objc func stopNow() { stop(.manual) }
+	@objc func stopNow() {
+		stop(.manual)
+		leaveHotspot()
+	}
 
 	@objc func reenableSleep() {
 		_ = setSleepDisabled(false)
 		refresh()
 	}
 
-	// Calls back on the main thread with nil on success.
+	// Calls back on the main thread with nil on success, at once when already on the hotspot.
 	func joinHotspot(_ done: @escaping (_ error: String?) -> Void) {
 		let name = hotspot
-		DispatchQueue.global(qos: .userInitiated).async {
+		wifiQueue.async {
 			var failure: String?
 			do { try joinSaved(name) } catch { failure = error.localizedDescription }
 			DispatchQueue.main.async { done(failure) }
@@ -236,9 +240,12 @@ final class Backpack: NSObject, NSApplicationDelegate {
 
 	// Fires on lid open whether or not the Mac actually slept. Cycling Wi-Fi power would let
 	// macOS pick a network, but drops the connection even with nowhere else to go.
-	@objc func screensWoke() {
+	@objc func screensWoke() { leaveHotspot() }
+
+	// Joins another saved network if one is in range, else stays on the hotspot.
+	func leaveHotspot() {
 		let name = hotspot
-		DispatchQueue.global(qos: .userInitiated).async {
+		wifiQueue.async {
 			guard currentNetwork() == name else { return }
 			do { _ = try leave(name) } catch {
 				guard currentNetwork() == nil else { return }
