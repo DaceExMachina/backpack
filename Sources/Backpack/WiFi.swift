@@ -51,7 +51,7 @@ func leave(_ hotspot: String, on wifi: WiFi) throws -> Bool {
 	func activate()
 	func invalidate()
 	func currentKnownNetworkProfile() -> WiFiProfile?
-	@objc(performScanWithParameters:error:) func scan(_ parameters: AnyObject) throws -> [WiFiNetwork]
+	@objc(performScanWithParameters:error:) func scan(_ parameters: AnyObject) throws -> NSArray
 	@objc(associateWithParameters:error:) func associate(_ parameters: AnyObject) throws
 }
 
@@ -112,9 +112,11 @@ final class CoreWiFi: WiFi {
 		if let name { parameters.setName(name) }
 		parameters.setIncludeSaved(true)
 		parameters.setCacheOnly(cacheOnly)
+		// A cast to [WiFiNetwork] would crash: Apple's classes don't declare these protocols.
 		return try wifi.scan(parameters as AnyObject).map {
-			let profile = $0.matchingKnownNetworkProfile
-			return Network(name: $0.networkName, saved: profile != nil, autoJoinOff: profile?.isAutoJoinDisabled ?? false, isOpen: $0.isOpen, isOWE: $0.isOWE, signal: $0.signal, found: $0)
+			let found = unsafeBitCast($0 as AnyObject, to: WiFiNetwork.self)
+			let profile = found.matchingKnownNetworkProfile
+			return Network(name: found.networkName, saved: profile != nil, autoJoinOff: profile?.isAutoJoinDisabled ?? false, isOpen: found.isOpen, isOWE: found.isOWE, signal: found.signal, found: found)
 		}
 	}
 
