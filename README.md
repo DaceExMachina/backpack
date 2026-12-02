@@ -10,6 +10,9 @@ When the screen wakes while on the hotspot, or you pick "Stop and re-enable slee
 
 Joins use the password macOS already has, through Apple's private CoreWiFi framework. A macOS update may break that, and Backpack then warns that it can't join.
 
+## Requirements
+macOS 14 or later, and the Swift toolchain (Xcode or its Command Line Tools) to build it. Tested on an Apple silicon MacBook.
+
 ## Setup (once)
 ```
 sudo install -m 440 sudoers /etc/sudoers.d/backpack && sudo visudo -c
@@ -20,3 +23,11 @@ If the app dies mid-session (crash, kill, force quit), a watchdog process turns 
 Otherwise use "Re-enable sleep" in the menu, or run `sudo pmset -a disablesleep 0`.
 
 Each session is logged to `~/Library/Logs/backpack.log`: start, heat changes, battery every minute, lid open and close, and why it ended.
+
+## Uninstall
+```
+launchctl bootout gui/$(id -u)/local.backpack
+rm ~/Library/LaunchAgents/local.backpack.plist
+sudo rm /etc/sudoers.d/backpack
+```
+Then delete this folder.
