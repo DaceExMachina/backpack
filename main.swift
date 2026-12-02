@@ -6,7 +6,7 @@ import IOKit.ps
 let LOW_BATTERY_PERCENT = 10
 let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
 let TICK: TimeInterval = 30
-let JOIN_TIMEOUT: TimeInterval = 5
+let JOIN_TIMEOUT: TimeInterval = 30
 UserDefaults.standard.register(defaults: ["hotspot": "Flarp"])
 var hotspot: String {
 	get { UserDefaults.standard.string(forKey: "hotspot")! }
@@ -31,11 +31,6 @@ func stopReason(now: Date, endsAt: Date, thermal: ProcessInfo.ThermalState, seri
 
 @discardableResult
 func run(_ path: String, _ args: [String]) -> String {
-	run(path, args, timeout: nil) ?? ""
-}
-
-// nil when the command outlived its timeout and was killed.
-func run(_ path: String, _ args: [String], timeout: TimeInterval?) -> String? {
 	let process = Process()
 	let pipe = Pipe()
 	process.executableURL = URL(fileURLWithPath: path)
@@ -43,14 +38,8 @@ func run(_ path: String, _ args: [String], timeout: TimeInterval?) -> String? {
 	process.standardOutput = pipe
 	process.standardError = pipe
 	try? process.run()
-	if let timeout {
-		DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-			if process.isRunning { process.terminate() }
-		}
-	}
 	process.waitUntilExit()
-	let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-	return process.terminationReason == .uncaughtSignal ? nil : output
+	return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
 }
 
 // pmset disablesleep is the only switch that survives a lid close without an external
@@ -208,15 +197,22 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		refresh()
 	}
 
-	// Calls back on the main thread with nil on success. networksetup prints nothing on
-	// success and the reason on failure (exiting 0 either way), and takes about 15 seconds
-	// to report a missing network, so it runs off the main thread with a cap.
+	// Calls back on the main thread with nil on success. networksetup can take ~30 seconds
+	// and report -3900 tmpErr even when the join goes through, so success is getting a
+	// hotspot address, not its output.
 	func joinHotspot(_ done: @escaping (_ error: String?) -> Void) {
-		let name = hotspot
+		let join = Process()
+		join.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
+		join.arguments = ["-setairportnetwork", "en0", hotspot]
+		join.standardOutput = FileHandle.nullDevice
+		join.standardError = FileHandle.nullDevice
+		try? join.run()
 		DispatchQueue.global().async {
-			let output = run("/usr/sbin/networksetup", ["-setairportnetwork", "en0", name], timeout: JOIN_TIMEOUT)
-			let error = output.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? "No answer after \(Int(JOIN_TIMEOUT)) seconds."
-			DispatchQueue.main.async { done(error.isEmpty ? nil : error) }
+			let deadline = Date().addingTimeInterval(JOIN_TIMEOUT)
+			while Date() < deadline, !onHotspot() { Thread.sleep(forTimeInterval: 0.5) }
+			let joined = onHotspot()
+			if join.isRunning { join.terminate() }
+			DispatchQueue.main.async { done(joined ? nil : "No hotspot connection after \(Int(JOIN_TIMEOUT)) seconds.") }
 		}
 	}
 
