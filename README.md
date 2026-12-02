@@ -15,7 +15,7 @@ Joins use the password macOS already has, through Apple's private CoreWiFi frame
 sudo install -m 440 sudoers /etc/sudoers.d/backpack && sudo visudo -c
 ./build
 ```
-`./build` compiles and signs `Backpack.app`, runs the self-check, and installs a login item.
+`./build` runs the tests (`swift test`), builds and signs `Backpack.app`, and installs a login item.
 If the app dies mid-session (crash, kill, force quit), a watchdog process turns sleep back on within a few seconds, and launchd relaunches the app.
 Otherwise use "Re-enable sleep" in the menu, or run `sudo pmset -a disablesleep 0`.
 

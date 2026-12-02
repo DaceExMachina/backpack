@@ -1,110 +1,5 @@
-// Backpack: a menu bar switch that lets the Mac stay awake with the lid closed for a
-// set time, then hands sleep back. Heat or a low battery ends the session early.
+// The menu bar item and the session it runs.
 import AppKit
-import IOKit.ps
-
-let LOW_BATTERY_PERCENT = 10
-let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
-let TICK: TimeInterval = 30
-UserDefaults.standard.register(defaults: ["hotspot": "Flarp"])
-var hotspot: String {
-	get { UserDefaults.standard.string(forKey: "hotspot")! }
-	set { UserDefaults.standard.set(newValue, forKey: "hotspot") }
-}
-
-let LOG_PATH = NSHomeDirectory() + "/Library/Logs/backpack.log"
-
-// ponytail: never rotated, a session adds about a line a minute.
-func log(_ event: String) {
-	let format = DateFormatter()
-	format.locale = Locale(identifier: "en_US_POSIX")
-	format.dateFormat = "yyyy-MM-dd HH:mm:ss"
-	let file = open(LOG_PATH, O_WRONLY | O_APPEND | O_CREAT, 0o644)
-	guard file >= 0 else { return }
-	_ = "\(format.string(from: Date())) \(event)\n".withCString { write(file, $0, strlen($0)) }
-	close(file)
-}
-
-func thermalName() -> String {
-	switch ProcessInfo.processInfo.thermalState {
-	case .nominal: "nominal"
-	case .fair: "fair"
-	case .serious: "serious"
-	case .critical: "critical"
-	@unknown default: "unknown"
-	}
-}
-
-enum StopReason: String {
-	case timeUp = "time's up"
-	case heat = "too hot"
-	case battery = "battery low"
-	case manual = "stopped"
-}
-
-// Pure decision, so --selftest can check it without a Mac in a backpack.
-func stopReason(now: Date, endsAt: Date, thermal: ProcessInfo.ThermalState, seriousSince: Date?, battery: Int?, onBattery: Bool) -> StopReason? {
-	if thermal == .critical { return .heat }
-	if thermal == .serious, let since = seriousSince, now.timeIntervalSince(since) >= SERIOUS_HEAT_GRACE { return .heat }
-	if onBattery, let battery, battery <= LOW_BATTERY_PERCENT { return .battery }
-	if now >= endsAt { return .timeUp }
-	return nil
-}
-
-@discardableResult
-func run(_ path: String, _ args: [String]) -> String {
-	let process = Process()
-	let pipe = Pipe()
-	process.executableURL = URL(fileURLWithPath: path)
-	process.arguments = args
-	process.standardOutput = pipe
-	process.standardError = pipe
-	try? process.run()
-	process.waitUntilExit()
-	return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-}
-
-// pmset disablesleep is the only switch that survives a lid close without an external
-// display: power assertions (caffeinate, IOPMAssertion) are overridden by clamshell sleep.
-func setSleepDisabled(_ disabled: Bool) -> Bool {
-	run("/usr/bin/sudo", ["-n", "/usr/bin/pmset", "-a", "disablesleep", disabled ? "1" : "0"])
-	return sleepDisabled() == disabled
-}
-
-func sleepDisabled() -> Bool {
-	run("/usr/bin/pmset", ["-g"]).range(of: #"SleepDisabled\s+1"#, options: .regularExpression) != nil
-}
-
-func lidClosed() -> Bool {
-	run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).contains("\"AppleClamshellState\" = Yes")
-}
-
-// A closed lid with a monitor attached is a docked Mac in use, not one in a bag.
-func externalDisplay() -> Bool {
-	var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-	var count: UInt32 = 0
-	guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return false }
-	return ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) == 0 }
-}
-
-func lidText() -> String { lidClosed() ? externalDisplay() ? "closed, external display" : "closed" : "open" }
-
-func batteryStatus() -> (percent: Int?, onBattery: Bool, charging: Bool) {
-	let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-	let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
-	for source in sources {
-		guard let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
-			description[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
-		return (description[kIOPSCurrentCapacityKey] as? Int, description[kIOPSPowerSourceStateKey] as? String == kIOPSBatteryPowerValue, description[kIOPSIsChargingKey] as? Bool == true)
-	}
-	return (nil, false, false)
-}
-
-func batteryText() -> String {
-	let battery = batteryStatus()
-	let power = battery.onBattery ? "on battery" : battery.charging ? "charging" : "plugged in, not charging"
-	return "battery \(battery.percent.map { "\($0)%" } ?? "unknown"), \(power)"
-}
 
 final class Backpack: NSObject, NSApplicationDelegate {
 	// Serial, so a session started while still leaving the hotspot joins it after that finishes.
@@ -216,8 +111,8 @@ final class Backpack: NSObject, NSApplicationDelegate {
 			self.item.menu?.cancelTracking()
 			self.endsAt = ends
 			self.batteryLoggedAt = .distantPast
-			self.loggedLid = lidText()
-			log("session start: \(hours)h, lid \(self.loggedLid), thermal \(thermalName())")
+			self.loggedLid = lidState().rawValue
+			log("session start: \(hours)h, lid \(self.loggedLid), thermal \(ProcessInfo.processInfo.thermalState.name)")
 			self.status = "On \(hotspot)"
 			self.timer?.invalidate()
 			self.timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
@@ -249,7 +144,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		let name = hotspot
 		wifiQueue.async {
 			var failure: String?
-			do { try joinSaved(name) } catch { failure = error.localizedDescription }
+			do { try joinSaved(name, on: CoreWiFi()) } catch { failure = error.localizedDescription }
 			DispatchQueue.main.async { done(failure) }
 		}
 	}
@@ -291,13 +186,17 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	// macOS pick a network, but drops the connection even with nowhere else to go.
 	@objc func screensWoke() { leaveHotspot() }
 
-	// Joins another saved network if one is in range, else stays on the hotspot.
+	// Joins another saved network if one is in range, else stays on the hotspot. Takes 10 to
+	// 15 seconds, so the menu says what it's doing.
 	func leaveHotspot() {
 		let name = hotspot
 		wifiQueue.async {
-			guard currentNetwork() == name else { return }
-			do { _ = try leave(name) } catch {
-				guard currentNetwork() == nil else { return }
+			guard let wifi = try? CoreWiFi(), wifi.current == name else { return }
+			self.show("Leaving \(name)…")
+			do {
+				self.show(try leave(name, on: wifi) ? "Switched from \(name) to \(wifi.current ?? "another network")" : "Still on \(name): no other saved network nearby")
+			} catch {
+				guard wifi.current == nil else { return self.show("Couldn't leave \(name): \(error.localizedDescription)") }
 				self.joinHotspot { error in
 					if let error { self.warnJoinFailed(error) }
 				}
@@ -305,9 +204,16 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		}
 	}
 
+	func show(_ text: String) {
+		DispatchQueue.main.async {
+			self.status = text
+			self.refresh()
+		}
+	}
+
 	@objc func thermalChanged() {
 		DispatchQueue.main.async {
-			log("thermal \(thermalName())")
+			log("thermal \(ProcessInfo.processInfo.thermalState.name)")
 			self.check()
 		}
 	}
@@ -327,7 +233,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	// ponytail: the lid is polled every TICK, so its times are up to 30s late and a quick
 	// open and close can be missed. IOPMrootDomain's clamshell message would be exact.
 	func logReadings() {
-		let lid = lidText()
+		let lid = lidState().rawValue
 		if lid != loggedLid {
 			loggedLid = lid
 			log("lid \(lid)")
@@ -335,7 +241,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		// 5s of slack, since a timer tick can land just short of a minute.
 		if Date().timeIntervalSince(batteryLoggedAt) >= 55 {
 			batteryLoggedAt = Date()
-			log(batteryText())
+			log(batteryText(batteryStatus()))
 		}
 	}
 
@@ -349,7 +255,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		log("session end: \(reason == .manual ? "stopped by hand" : reason.rawValue)")
 		status = "Last session: \(reason.rawValue) at \(Date().formatted(date: .omitted, time: .shortened))"
 		// Re-enabling sleep doesn't act on a lid that was closed earlier, so sleep explicitly.
-		if lidClosed() && !externalDisplay() { run("/usr/bin/pmset", ["sleepnow"]) }
+		if lidState() == .closed { run("/usr/bin/pmset", ["sleepnow"]) }
 		refresh()
 	}
 
@@ -383,26 +289,3 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	}
 }
 
-if CommandLine.arguments.contains("--selftest") {
-	let now = Date()
-	let later = now.addingTimeInterval(3600)
-	precondition(stopReason(now: now, endsAt: later, thermal: .nominal, seriousSince: nil, battery: 50, onBattery: true) == nil)
-	precondition(stopReason(now: later, endsAt: later, thermal: .nominal, seriousSince: nil, battery: 50, onBattery: true) == .timeUp)
-	precondition(stopReason(now: now, endsAt: later, thermal: .critical, seriousSince: nil, battery: 50, onBattery: true) == .heat)
-	precondition(stopReason(now: now, endsAt: later, thermal: .serious, seriousSince: now.addingTimeInterval(-60), battery: 50, onBattery: true) == nil)
-	precondition(stopReason(now: now, endsAt: later, thermal: .serious, seriousSince: now.addingTimeInterval(-SERIOUS_HEAT_GRACE), battery: 50, onBattery: true) == .heat)
-	precondition(stopReason(now: now, endsAt: later, thermal: .nominal, seriousSince: nil, battery: 10, onBattery: true) == .battery)
-	precondition(stopReason(now: now, endsAt: later, thermal: .nominal, seriousSince: nil, battery: 5, onBattery: false) == nil)
-	precondition(joinable(saved: true, isOpen: false, isOWE: false))
-	precondition(!joinable(saved: false, isOpen: false, isOWE: false))
-	precondition(!joinable(saved: true, isOpen: true, isOWE: false))
-	precondition(!joinable(saved: true, isOpen: false, isOWE: true))
-	print("selftest ok")
-	exit(0)
-}
-
-let app = NSApplication.shared
-let delegate = Backpack()
-app.delegate = delegate
-app.setActivationPolicy(.accessory)
-app.run()
