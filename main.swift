@@ -5,7 +5,7 @@ import IOKit.ps
 
 let LOW_BATTERY_PERCENT = 10
 let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
-let TICK: TimeInterval = 5
+let TICK: TimeInterval = 30
 let JOIN_TIMEOUT: TimeInterval = 30
 UserDefaults.standard.register(defaults: ["hotspot": "Flarp"])
 var hotspot: String {
@@ -93,7 +93,6 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	var seriousSince: Date?
 	var status: String?
 	var timer: Timer?
-	var lidWasClosed = false
 	// The start row is a view, so clicking its buttons keeps the menu open and the row can
 	// swap to a spinner and then a check mark in place. A plain menu item closes on click.
 	let startButtons = NSStackView()
@@ -292,11 +291,6 @@ final class Backpack: NSObject, NSApplicationDelegate {
 
 	func check() {
 		guard let endsAt else { return refresh() }
-		// A shut lid turns the panel off but leaves the display awake, so WindowServer and
-		// every app keep drawing frames nobody sees. Sleeping the display stops that.
-		let closed = lidClosed()
-		if closed, !lidWasClosed { run("/usr/bin/pmset", ["displaysleepnow"]) }
-		lidWasClosed = closed
 		let thermal = ProcessInfo.processInfo.thermalState
 		seriousSince = thermal == .serious ? (seriousSince ?? Date()) : nil
 		let battery = batteryStatus()
@@ -311,7 +305,6 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		timer = nil
 		endsAt = nil
 		seriousSince = nil
-		lidWasClosed = false
 		_ = setSleepDisabled(false)
 		status = "Last session: \(reason.rawValue) at \(Date().formatted(date: .omitted, time: .shortened))"
 		// Re-enabling sleep doesn't act on a lid that was closed earlier, so sleep explicitly.
