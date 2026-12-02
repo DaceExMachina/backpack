@@ -263,14 +263,10 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		let menu = NSMenu()
 		// Symbol images are templates, so the menu bar tints them to match light or dark mode.
 		item.button?.image = NSImage(systemSymbolName: endsAt == nil ? "backpack" : "backpack.fill", accessibilityDescription: "Backpack")
-		item.button?.imagePosition = .imageLeading
 		if let endsAt {
-			let minutes = max(0, Int(endsAt.timeIntervalSinceNow / 60))
-			item.button?.title = " \(minutes / 60):\(String(format: "%02d", minutes % 60))"
 			menu.addItem(withTitle: "Lid-closed awake until \(endsAt.formatted(date: .omitted, time: .shortened))", action: nil, keyEquivalent: "")
 			menu.addItem(withTitle: "Stop and re-enable sleep", action: #selector(stopNow), keyEquivalent: "").target = self
 		} else {
-			item.button?.title = ""
 			menu.addItem(startRow())
 			if sleepDisabled() {
 				menu.addItem(withTitle: "Re-enable sleep (it's off outside a session)", action: #selector(reenableSleep), keyEquivalent: "").target = self
