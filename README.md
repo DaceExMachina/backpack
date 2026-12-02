@@ -18,3 +18,5 @@ sudo install -m 440 sudoers /etc/sudoers.d/backpack && sudo visudo -c
 `./build` compiles and signs `Backpack.app`, runs the self-check, and installs a login item.
 If the app dies mid-session (crash, kill, force quit), a watchdog process turns sleep back on within a few seconds, and launchd relaunches the app.
 Otherwise use "Re-enable sleep" in the menu, or run `sudo pmset -a disablesleep 0`.
+
+Each session is logged to `~/Library/Logs/backpack.log`: start, heat changes, battery every minute, lid open and close, and why it ended.

@@ -12,6 +12,29 @@ var hotspot: String {
 	set { UserDefaults.standard.set(newValue, forKey: "hotspot") }
 }
 
+let LOG_PATH = NSHomeDirectory() + "/Library/Logs/backpack.log"
+
+// ponytail: never rotated, a session adds about a line a minute.
+func log(_ event: String) {
+	let format = DateFormatter()
+	format.locale = Locale(identifier: "en_US_POSIX")
+	format.dateFormat = "yyyy-MM-dd HH:mm:ss"
+	let file = open(LOG_PATH, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+	guard file >= 0 else { return }
+	_ = "\(format.string(from: Date())) \(event)\n".withCString { write(file, $0, strlen($0)) }
+	close(file)
+}
+
+func thermalName() -> String {
+	switch ProcessInfo.processInfo.thermalState {
+	case .nominal: "nominal"
+	case .fair: "fair"
+	case .serious: "serious"
+	case .critical: "critical"
+	@unknown default: "unknown"
+	}
+}
+
 enum StopReason: String {
 	case timeUp = "time's up"
 	case heat = "too hot"
@@ -56,15 +79,21 @@ func lidClosed() -> Bool {
 	run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).contains("\"AppleClamshellState\" = Yes")
 }
 
-func batteryStatus() -> (percent: Int?, onBattery: Bool) {
+func batteryStatus() -> (percent: Int?, onBattery: Bool, charging: Bool) {
 	let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
 	let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
 	for source in sources {
 		guard let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
 			description[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
-		return (description[kIOPSCurrentCapacityKey] as? Int, description[kIOPSPowerSourceStateKey] as? String == kIOPSBatteryPowerValue)
+		return (description[kIOPSCurrentCapacityKey] as? Int, description[kIOPSPowerSourceStateKey] as? String == kIOPSBatteryPowerValue, description[kIOPSIsChargingKey] as? Bool == true)
 	}
-	return (nil, false)
+	return (nil, false, false)
+}
+
+func batteryText() -> String {
+	let battery = batteryStatus()
+	let power = battery.onBattery ? "on battery" : battery.charging ? "charging" : "plugged in, not charging"
+	return "battery \(battery.percent.map { "\($0)%" } ?? "unknown"), \(power)"
 }
 
 final class Backpack: NSObject, NSApplicationDelegate {
@@ -73,6 +102,8 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 	var endsAt: Date?
 	var seriousSince: Date?
+	var batteryLoggedAt = Date.distantPast
+	var loggedLidClosed = false
 	var status: String?
 	var timer: Timer?
 	// The start row is a view, so clicking its buttons keeps the menu open and the row can
@@ -84,7 +115,10 @@ final class Backpack: NSObject, NSApplicationDelegate {
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		// A crash mid-session leaves sleep disabled, so every launch starts from normal sleep.
-		if sleepDisabled() { _ = setSleepDisabled(false) }
+		if sleepDisabled() {
+			_ = setSleepDisabled(false)
+			log("sleep was still off at launch, turned back on")
+		}
 		startWatchdog()
 		NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
 		NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
@@ -97,12 +131,14 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	func startWatchdog() {
 		let watchdog = Process()
 		watchdog.executableURL = URL(fileURLWithPath: "/bin/sh")
-		watchdog.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 2; done; /usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0"]
+		watchdog.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 2; done; /usr/bin/pmset -g | grep -q 'SleepDisabled.*1'; off=$?; /usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0; [ $off = 0 ] && echo \"$(date '+%F %T') session end: crash recovered by the watchdog\" >> \"$0\"", LOG_PATH]
 		try? watchdog.run()
 	}
 
 	func applicationWillTerminate(_ notification: Notification) {
-		if endsAt != nil { _ = setSleepDisabled(false) }
+		guard endsAt != nil else { return }
+		_ = setSleepDisabled(false)
+		log("session end: Backpack quit")
 	}
 
 	func buildStartRow() {
@@ -169,6 +205,9 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
 			self.item.menu?.cancelTracking()
 			self.endsAt = ends
+			self.batteryLoggedAt = .distantPast
+			self.loggedLidClosed = lidClosed()
+			log("session start: \(hours)h, lid \(self.loggedLidClosed ? "closed" : "open"), thermal \(thermalName())")
 			self.status = "On \(hotspot)"
 			self.timer?.invalidate()
 			self.timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
@@ -257,11 +296,15 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	}
 
 	@objc func thermalChanged() {
-		DispatchQueue.main.async { self.check() }
+		DispatchQueue.main.async {
+			log("thermal \(thermalName())")
+			self.check()
+		}
 	}
 
 	func check() {
 		guard let endsAt else { return refresh() }
+		logReadings()
 		let thermal = ProcessInfo.processInfo.thermalState
 		seriousSince = thermal == .serious ? (seriousSince ?? Date()) : nil
 		let battery = batteryStatus()
@@ -271,12 +314,29 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		refresh()
 	}
 
+	// ponytail: the lid is polled every TICK, so its times are up to 30s late and a quick
+	// open and close can be missed. IOPMrootDomain's clamshell message would be exact.
+	func logReadings() {
+		let closed = lidClosed()
+		if closed != loggedLidClosed {
+			loggedLidClosed = closed
+			log("lid \(closed ? "closed" : "open")")
+		}
+		// 5s of slack, since a timer tick can land just short of a minute.
+		if Date().timeIntervalSince(batteryLoggedAt) >= 55 {
+			batteryLoggedAt = Date()
+			log(batteryText())
+		}
+	}
+
 	func stop(_ reason: StopReason) {
 		timer?.invalidate()
 		timer = nil
 		endsAt = nil
 		seriousSince = nil
 		_ = setSleepDisabled(false)
+		logReadings()
+		log("session end: \(reason == .manual ? "stopped by hand" : reason.rawValue)")
 		status = "Last session: \(reason.rawValue) at \(Date().formatted(date: .omitted, time: .shortened))"
 		// Re-enabling sleep doesn't act on a lid that was closed earlier, so sleep explicitly.
 		if lidClosed() { run("/usr/bin/pmset", ["sleepnow"]) }
