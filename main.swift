@@ -88,29 +88,33 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	}
 
 	@objc func start(_ sender: NSMenuItem) {
+		guard onHotspot() || joinHotspot() else { return }
 		guard setSleepDisabled(true) else {
-			status = "couldn't disable sleep (sudoers line missing?)"
-			return refresh()
+			return warn("Couldn't turn off sleep", "The sudoers rule for pmset is missing. See the README's setup step.")
 		}
 		endsAt = Date().addingTimeInterval(TimeInterval(sender.tag) * 3600)
-		status = nil
+		status = "On \(HOTSPOT)"
 		timer?.invalidate()
 		timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
 		check()
-		if !onHotspot() { joinHotspot() }
 	}
 
 	@objc func stopNow() { stop(.manual) }
 
-	// networksetup prints nothing on success and the reason on failure.
-	func joinHotspot() {
+	// networksetup prints nothing on success and the reason on failure, still exiting 0.
+	@discardableResult
+	func joinHotspot() -> Bool {
 		let error = run("/usr/sbin/networksetup", ["-setairportnetwork", "en0", HOTSPOT]).trimmingCharacters(in: .whitespacesAndNewlines)
-		status = error.isEmpty ? "Joined \(HOTSPOT)" : "Couldn't join \(HOTSPOT)"
-		refresh()
-		guard !error.isEmpty else { return }
+		if !error.isEmpty {
+			warn("Couldn't find \(HOTSPOT)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)")
+		}
+		return error.isEmpty
+	}
+
+	func warn(_ title: String, _ text: String) {
 		let alert = NSAlert()
-		alert.messageText = "Couldn't find \(HOTSPOT)"
-		alert.informativeText = "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)"
+		alert.messageText = title
+		alert.informativeText = text
 		NSApp.activate(ignoringOtherApps: true)
 		alert.runModal()
 	}
