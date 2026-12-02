@@ -79,6 +79,16 @@ func lidClosed() -> Bool {
 	run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).contains("\"AppleClamshellState\" = Yes")
 }
 
+// A closed lid with a monitor attached is a docked Mac in use, not one in a bag.
+func externalDisplay() -> Bool {
+	var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+	var count: UInt32 = 0
+	guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return false }
+	return ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) == 0 }
+}
+
+func lidText() -> String { lidClosed() ? externalDisplay() ? "closed, external display" : "closed" : "open" }
+
 func batteryStatus() -> (percent: Int?, onBattery: Bool, charging: Bool) {
 	let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
 	let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
@@ -103,7 +113,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	var endsAt: Date?
 	var seriousSince: Date?
 	var batteryLoggedAt = Date.distantPast
-	var loggedLidClosed = false
+	var loggedLid = ""
 	var status: String?
 	var timer: Timer?
 	// The start row is a view, so clicking its buttons keeps the menu open and the row can
@@ -206,8 +216,8 @@ final class Backpack: NSObject, NSApplicationDelegate {
 			self.item.menu?.cancelTracking()
 			self.endsAt = ends
 			self.batteryLoggedAt = .distantPast
-			self.loggedLidClosed = lidClosed()
-			log("session start: \(hours)h, lid \(self.loggedLidClosed ? "closed" : "open"), thermal \(thermalName())")
+			self.loggedLid = lidText()
+			log("session start: \(hours)h, lid \(self.loggedLid), thermal \(thermalName())")
 			self.status = "On \(hotspot)"
 			self.timer?.invalidate()
 			self.timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
@@ -317,10 +327,10 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	// ponytail: the lid is polled every TICK, so its times are up to 30s late and a quick
 	// open and close can be missed. IOPMrootDomain's clamshell message would be exact.
 	func logReadings() {
-		let closed = lidClosed()
-		if closed != loggedLidClosed {
-			loggedLidClosed = closed
-			log("lid \(closed ? "closed" : "open")")
+		let lid = lidText()
+		if lid != loggedLid {
+			loggedLid = lid
+			log("lid \(lid)")
 		}
 		// 5s of slack, since a timer tick can land just short of a minute.
 		if Date().timeIntervalSince(batteryLoggedAt) >= 55 {
@@ -339,7 +349,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		log("session end: \(reason == .manual ? "stopped by hand" : reason.rawValue)")
 		status = "Last session: \(reason.rawValue) at \(Date().formatted(date: .omitted, time: .shortened))"
 		// Re-enabling sleep doesn't act on a lid that was closed earlier, so sleep explicitly.
-		if lidClosed() { run("/usr/bin/pmset", ["sleepnow"]) }
+		if lidClosed() && !externalDisplay() { run("/usr/bin/pmset", ["sleepnow"]) }
 		refresh()
 	}
 

@@ -1,7 +1,7 @@
 # Backpack
 
 A menu bar 🎒 that keeps the Mac awake with the lid closed for 1 or 2 hours, then hands sleep back.
-It ends the session early and sleeps the Mac (if the lid is shut) when:
+It ends the session early and sleeps the Mac (if the lid is shut and no external display is connected) when:
 - macOS reports thermal state `critical`, or `serious` for 3 minutes straight
 - the battery is at 10% or below and not charging
 
