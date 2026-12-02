@@ -1,10 +1,7 @@
 // Backpack: a menu bar switch that lets the Mac stay awake with the lid closed for a
 // set time, then hands sleep back. Heat or a low battery ends the session early.
 import AppKit
-import CoreLocation
-import CoreWLAN
 import IOKit.ps
-import Security
 
 let LOW_BATTERY_PERCENT = 10
 let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
@@ -59,48 +56,6 @@ func lidClosed() -> Bool {
 	run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).contains("\"AppleClamshellState\" = Yes")
 }
 
-// nil without Location permission, which macOS requires for reading network names.
-func currentNetwork() -> String? { CWWiFiClient.shared().interface()?.ssid() }
-
-func onHotspot() -> Bool { currentNetwork() == hotspot }
-
-// The hotspot's password in the login keychain. macOS's own copy is in the System keychain,
-// which asks for an admin password on every read.
-func passwordQuery(_ name: String) -> [CFString: Any] {
-	[kSecClass: kSecClassGenericPassword, kSecAttrService: "Backpack hotspot", kSecAttrAccount: name]
-}
-
-func savedPassword(_ name: String) -> String? {
-	var result: CFTypeRef?
-	let query = passwordQuery(name).merging([kSecReturnData: true]) { $1 }
-	guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-	return String(decoding: data, as: UTF8.self)
-}
-
-func savePassword(_ password: String, for name: String) -> OSStatus {
-	SecItemDelete(passwordQuery(name) as CFDictionary)
-	return SecItemAdd(passwordQuery(name).merging([kSecValueData: Data(password.utf8)]) { $1 } as CFDictionary, nil)
-}
-
-// networksetup would be the obvious way to join, but it joins a saved network without its
-// password, which WPA3 rejects (-3900), and first runs a throttled scan of 15 to 28 seconds.
-func join(_ name: String, password: String) throws {
-	guard let wifi = CWWiFiClient.shared().interface() else { throw CocoaError(.featureUnsupported) }
-	if let network = wifi.cachedScanResults()?.first(where: { $0.ssid == name }),
-		(try? wifi.associate(to: network, password: password)) != nil { return }
-	guard let network = try wifi.scanForNetworks(withName: name).first else {
-		throw NSError(domain: "Backpack", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't find \(name) nearby."])
-	}
-	try wifi.associate(to: network, password: password)
-}
-
-// Blocks while scanning.
-func knownNetworkNearby() -> Bool {
-	guard let wifi = CWWiFiClient.shared().interface(), let profiles = wifi.configuration()?.networkProfiles.array as? [CWNetworkProfile] else { return false }
-	let known = Set(profiles.compactMap(\.ssid)).subtracting([hotspot])
-	return (try? wifi.scanForNetworks(withName: nil))?.contains { known.contains($0.ssid ?? "") } ?? false
-}
-
 func batteryStatus() -> (percent: Int?, onBattery: Bool) {
 	let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
 	let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
@@ -113,7 +68,6 @@ func batteryStatus() -> (percent: Int?, onBattery: Bool) {
 }
 
 final class Backpack: NSObject, NSApplicationDelegate {
-	let location = CLLocationManager()
 	let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 	var endsAt: Date?
 	var seriousSince: Date?
@@ -130,7 +84,6 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		// A crash mid-session leaves sleep disabled, so every launch starts from normal sleep.
 		if sleepDisabled() { _ = setSleepDisabled(false) }
 		startWatchdog()
-		location.requestWhenInUseAuthorization()
 		NotificationCenter.default.addObserver(self, selector: #selector(thermalChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
 		NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
 		buildStartRow()
@@ -198,11 +151,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 
 	@objc func start(_ sender: NSButton) {
 		let hours = sender.tag
-		guard location.authorizationStatus == .authorizedAlways else {
-			return fail { self.warn("Backpack needs Location access", "macOS only lets apps see Wi-Fi names with it. Turn Backpack on in System Settings → Privacy & Security → Location Services.", symbol: "wifi.exclamationmark") }
-		}
-		if onHotspot() { return begin(hours: hours) }
-		guard savedPassword(hotspot) != nil else { return fail { self.chooseHotspot() } }
+		if currentNetwork() == hotspot { return begin(hours: hours) }
 		showProgress("Joining \(hotspot)…", spinning: true)
 		joinHotspot { error in
 			if let error { return self.fail { self.warnJoinFailed(error) } }
@@ -247,42 +196,31 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		let name = hotspot
 		DispatchQueue.global(qos: .userInitiated).async {
 			var failure: String?
-			do { try join(name, password: savedPassword(name) ?? "") } catch { failure = error.localizedDescription }
+			do { try joinSaved(name) } catch { failure = error.localizedDescription }
 			DispatchQueue.main.async { done(failure) }
 		}
 	}
 
 	func warnJoinFailed(_ error: String) {
-		warn("Couldn't join \(hotspot)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again. If the password changed, update it under Hotspot in the menu.\n\n\(error)", symbol: "wifi.exclamationmark")
+		warn("Couldn't join \(hotspot)", "Turn on Personal Hotspot on your phone and keep its settings screen open, then try again.\n\n\(error)", symbol: "wifi.exclamationmark")
 	}
 
 	@objc func chooseHotspot() {
 		let alert = NSAlert()
-		alert.messageText = "Hotspot"
-		alert.informativeText = "Backpack joins this network when a session starts. The password is kept in your login keychain; leave it blank to keep the saved one."
+		alert.messageText = "Hotspot network name"
+		alert.informativeText = "Backpack joins this network when a session starts. It has to be a network this Mac has joined before."
 		let field = NSTextField(string: hotspot)
-		let passwordField = NSSecureTextField(string: "")
-		field.placeholderString = "Network name"
-		passwordField.placeholderString = "Password"
-		field.frame = NSRect(x: 0, y: 32, width: 240, height: 24)
-		passwordField.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
-		let fields = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 56))
-		fields.addSubview(field)
-		fields.addSubview(passwordField)
-		alert.accessoryView = fields
+		field.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
+		alert.accessoryView = field
 		alert.addButton(withTitle: "Save")
 		alert.addButton(withTitle: "Cancel")
-		alert.window.initialFirstResponder = passwordField
+		alert.window.initialFirstResponder = field
 		alert.icon = NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)
 		NSApp.activate(ignoringOtherApps: true)
 		guard alert.runModal() == .alertFirstButtonReturn else { return }
 		let name = field.stringValue.trimmingCharacters(in: .whitespaces)
 		guard !name.isEmpty else { return }
 		hotspot = name
-		if !passwordField.stringValue.isEmpty {
-			let saved = savePassword(passwordField.stringValue, for: name)
-			if saved != errSecSuccess { warn("Couldn't save the password", "Keychain error \(saved).") }
-		}
 		refresh()
 	}
 
@@ -296,16 +234,14 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		alert.runModal()
 	}
 
-	// Fires on lid open whether or not the Mac actually slept. Leaves the hotspot only when
-	// another known network is in range, then lets macOS join it with its own saved password.
-	// Cycling Wi-Fi power would drop the connection even with nowhere else to go.
+	// Fires on lid open whether or not the Mac actually slept. Cycling Wi-Fi power would let
+	// macOS pick a network, but drops the connection even with nowhere else to go.
 	@objc func screensWoke() {
-		guard onHotspot() else { return }
+		let name = hotspot
 		DispatchQueue.global(qos: .userInitiated).async {
-			guard knownNetworkNearby(), onHotspot() else { return }
-			CWWiFiClient.shared().interface()?.disassociate()
-			DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
-				guard run("/usr/sbin/ipconfig", ["getifaddr", "en0"]).isEmpty else { return }
+			guard currentNetwork() == name else { return }
+			do { _ = try leave(name) } catch {
+				guard currentNetwork() == nil else { return }
 				self.joinHotspot { error in
 					if let error { self.warnJoinFailed(error) }
 				}
@@ -378,6 +314,10 @@ if CommandLine.arguments.contains("--selftest") {
 	precondition(stopReason(now: now, endsAt: later, thermal: .serious, seriousSince: now.addingTimeInterval(-SERIOUS_HEAT_GRACE), battery: 50, onBattery: true) == .heat)
 	precondition(stopReason(now: now, endsAt: later, thermal: .nominal, seriousSince: nil, battery: 10, onBattery: true) == .battery)
 	precondition(stopReason(now: now, endsAt: later, thermal: .nominal, seriousSince: nil, battery: 5, onBattery: false) == nil)
+	precondition(joinable(saved: true, isOpen: false, isOWE: false))
+	precondition(!joinable(saved: false, isOpen: false, isOWE: false))
+	precondition(!joinable(saved: true, isOpen: true, isOWE: false))
+	precondition(!joinable(saved: true, isOpen: false, isOWE: true))
 	print("selftest ok")
 	exit(0)
 }

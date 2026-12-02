@@ -5,8 +5,8 @@ cd "$(dirname "$0")"
 APP="$PWD/Backpack.app"
 mkdir -p "$APP/Contents/MacOS"
 cp Info.plist "$APP/Contents/Info.plist"
-swiftc -O main.swift -o "$APP/Contents/MacOS/Backpack"
-# A stable signature keeps the Location and keychain permissions across rebuilds.
+swiftc -O main.swift wifi.swift -o "$APP/Contents/MacOS/Backpack"
+# A stable signature keeps permissions across rebuilds.
 codesign --force --sign "Apple Development" "$APP"
 "$APP/Contents/MacOS/Backpack" --selftest
 PLIST="$HOME/Library/LaunchAgents/com.dace.backpack.plist"
