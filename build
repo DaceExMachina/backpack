@@ -16,4 +16,5 @@ cat > "$PLIST" <<PL
 PL
 launchctl bootout "gui/$(id -u)/com.dace.backpack" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
+launchctl kickstart -k "gui/$(id -u)/com.dace.backpack"
 echo "Backpack running. Sudoers installed: $(sudo -n /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1 && echo yes || echo 'no, see README')"
