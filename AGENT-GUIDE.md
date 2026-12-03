@@ -12,6 +12,8 @@ The user may run this Mac with the lid closed in a bag, through Backpack. Backpa
 - the heat reaches `critical`, or stays at `serious` for 3 minutes
 - the battery is at 10% or below and not charging
 
+It only sleeps the Mac when the lid is shut and no external display is connected. With the lid open or a monitor plugged in, a session ending interrupts nothing, but easing off at high heat is still sensible.
+
 **Checking the state**
 - Session running: `pmset -g | grep SleepDisabled` shows `1`.
 - Heat: `grep thermal ~/Library/Logs/backpack.log | tail -1` shows the latest level: `nominal`, `fair`, `serious` or `critical`.
