@@ -35,6 +35,8 @@ A MacBook sleeps when you close the lid unless a monitor is plugged in. Keeping 
 - If the app crashes mid-session, a watchdog turns sleep back on within a few seconds.
 - Each session is logged to `~/Library/Logs/backpack.log`.
 
+Running a coding agent while it's in your bag? [AGENT-GUIDE.md](AGENT-GUIDE.md) has a short section to add to its instructions, so it eases off before heat or battery ends the session.
+
 ## A note on Wi-Fi
 
 Backpack joins networks with the password macOS already has saved, so you never type one in. That uses Apple's private CoreWiFi framework, so a macOS update could break it. If it does, Backpack warns that it can't join.
