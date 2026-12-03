@@ -4,9 +4,9 @@ A menu bar 🎒 for working on the move. Start a 1 or 2 hour session, close the 
 
 ## Why it exists
 
-A MacBook sleeps when you close the lid unless a monitor is plugged in. Keeping it awake in a bag is easy. Keeping it awake *safely* is the hard part. A bag traps heat, and a Mac that never sleeps can run its battery flat.
+A MacBook sleeps when you close the lid unless a monitor is plugged in. Keeping it awake in a bag is easy. The trouble is that a bag traps heat, and a Mac that never sleeps can run its battery flat.
 
-[Amphetamine](https://apps.apple.com/app/id937984704) is great at keeping a Mac awake, lid closed included, and it can end a session on low battery. Backpack is narrower, built only for the bag:
+[Amphetamine](https://apps.apple.com/app/id937984704) is great at keeping a Mac awake, lid closed included, and it can end a session on low battery. Backpack is the harm reduction, built only for the bag:
 
 - **It stops when the Mac gets hot.** macOS reports how hot the Mac is running. Backpack ends the session as soon as that reaches `critical`, or stays at `serious` for 3 minutes.
 - **It puts the Mac to sleep when the session ends.** Turning sleep back on doesn't sleep a Mac whose lid is already shut, so Backpack sleeps it on purpose.
