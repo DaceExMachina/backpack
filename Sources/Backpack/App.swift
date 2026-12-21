@@ -47,7 +47,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 	}
 
 	func buildStartRow() {
-		startButtons.addArrangedSubview(NSTextField(labelWithString: "Stay awake lid-closed"))
+		startButtons.addArrangedSubview(NSTextField(labelWithString: "Backpack mode"))
 		startButtons.addArrangedSubview(NSView())
 		for hours in [1, 2] {
 			let button = NSButton(title: "\(hours)h", target: self, action: #selector(start(_:)))
@@ -98,23 +98,28 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		showProgress("Joining \(hotspot)…", spinning: true)
 		joinHotspot { error in
 			if let error { return self.fail { self.warnJoinFailed(error) } }
-			self.begin(hours: hours)
+			self.begin(until: Date().addingTimeInterval(TimeInterval(hours) * 3600))
 		}
 	}
 
-	func begin(hours: Int) {
+	// No timer and no hotspot, for a Mac on a charger at home.
+	@objc func startPluggedIn() {
+		guard !batteryStatus().onBattery else { return warn("Plug in first", "This mode lasts until the Mac goes on battery, so it needs a charger connected.", symbol: "powerplug") }
+		begin(until: UNTIL_UNPLUGGED)
+	}
+
+	func begin(until ends: Date) {
 		guard setSleepDisabled(true) else {
 			return fail { self.warn("Couldn't turn off sleep", "The sudoers rule for pmset is missing. See the README's setup step.") }
 		}
-		let ends = Date().addingTimeInterval(TimeInterval(hours) * 3600)
-		showProgress("✓ Awake until \(ends.formatted(date: .omitted, time: .shortened))", spinning: false)
+		showProgress("✓ Awake until \(untilText(ends))", spinning: false)
 		DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
 			self.item.menu?.cancelTracking()
 			self.endsAt = ends
 			self.batteryLoggedAt = .distantPast
 			self.loggedLid = lidState().rawValue
-			log("session start: \(hours)h, lid \(self.loggedLid), thermal \(ProcessInfo.processInfo.thermalState.name)")
-			self.status = "On \(hotspot)"
+			log("session start: until \(ends == UNTIL_UNPLUGGED ? "unplugged" : ends.formatted(date: .omitted, time: .shortened)), lid \(self.loggedLid), thermal \(ProcessInfo.processInfo.thermalState.name)")
+			self.status = ends == UNTIL_UNPLUGGED ? nil : "On \(hotspot)"
 			self.timer?.invalidate()
 			self.timer = Timer.scheduledTimer(withTimeInterval: TICK, repeats: true) { [weak self] _ in self?.check() }
 			self.resetStartRow()
@@ -260,15 +265,20 @@ final class Backpack: NSObject, NSApplicationDelegate {
 		refresh()
 	}
 
+	func untilText(_ ends: Date) -> String { ends == UNTIL_UNPLUGGED ? "unplugged" : ends.formatted(date: .omitted, time: .shortened) }
+
 	func refresh() {
 		let menu = NSMenu()
 		// Symbol images are templates, so the menu bar tints them to match light or dark mode.
 		item.button?.image = NSImage(systemSymbolName: endsAt == nil ? "backpack" : "backpack.fill", accessibilityDescription: "Backpack")
 		if let endsAt {
-			menu.addItem(withTitle: "Lid-closed awake until \(endsAt.formatted(date: .omitted, time: .shortened))", action: nil, keyEquivalent: "")
+			menu.addItem(withTitle: "Lid-closed awake until \(untilText(endsAt))", action: nil, keyEquivalent: "")
 			menu.addItem(withTitle: "Stop and re-enable sleep", action: #selector(stopNow), keyEquivalent: "").target = self
 		} else {
 			menu.addItem(startRow())
+			let plugged = menu.addItem(withTitle: "Stay awake lid-closed", action: #selector(startPluggedIn), keyEquivalent: "")
+			plugged.target = self
+			plugged.image = NSImage(systemSymbolName: "powerplug", accessibilityDescription: nil)
 			if sleepDisabled() {
 				menu.addItem(withTitle: "Re-enable sleep (it's off outside a session)", action: #selector(reenableSleep), keyEquivalent: "").target = self
 			}

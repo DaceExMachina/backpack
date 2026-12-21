@@ -5,8 +5,8 @@ import Testing
 struct SessionTests {
 	let now = Date()
 
-	func reason(after: TimeInterval = 0, thermal: ProcessInfo.ThermalState = .nominal, seriousFor: TimeInterval? = nil, battery: Int? = 50, onBattery: Bool = true) -> StopReason? {
-		stopReason(now: now.addingTimeInterval(after), endsAt: now.addingTimeInterval(3600), thermal: thermal, seriousSince: seriousFor.map { now.addingTimeInterval(-$0) }, battery: battery, onBattery: onBattery)
+	func reason(after: TimeInterval = 0, endsAt: Date? = nil, thermal: ProcessInfo.ThermalState = .nominal, seriousFor: TimeInterval? = nil, battery: Int? = 50, onBattery: Bool = true) -> StopReason? {
+		stopReason(now: now.addingTimeInterval(after), endsAt: endsAt ?? now.addingTimeInterval(3600), thermal: thermal, seriousSince: seriousFor.map { now.addingTimeInterval(-$0) }, battery: battery, onBattery: onBattery)
 	}
 
 	@Test func keepsGoingWhenAllIsWell() { #expect(reason() == nil) }
@@ -35,6 +35,13 @@ struct SessionTests {
 	@Test func unknownBatteryDoesNotEndIt() { #expect(reason(battery: nil) == nil) }
 
 	@Test func heatIsReportedOverTimeAndBattery() { #expect(reason(after: 3600, thermal: .critical, battery: 1) == .heat) }
+
+	@Test func pluggedInSessionEndsOnlyWhenUnplugged() {
+		#expect(reason(after: 30 * 24 * 3600, endsAt: UNTIL_UNPLUGGED, onBattery: false) == nil)
+		#expect(reason(endsAt: UNTIL_UNPLUGGED, battery: 90, onBattery: true) == .unplugged)
+	}
+
+	@Test func pluggedInSessionStillEndsOnHeat() { #expect(reason(endsAt: UNTIL_UNPLUGGED, thermal: .critical, onBattery: false) == .heat) }
 
 	@Test func closedLidWithAMonitorIsDocked() {
 		#expect(Lid(closed: true, externalDisplay: false) == .closed)

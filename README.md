@@ -1,6 +1,6 @@
 # Backpack
 
-A menu bar 🎒 for working on the move. Start a 1 or 2 hour session, close the lid, put the Mac in your bag, and whatever you left running (a build, a download, a coding agent) keeps going over your phone's hotspot. When the session ends, the Mac goes back to sleep on its own.
+A menu bar 🎒 for working on the move. Start a 1 or 2 hour Backpack mode session, close the lid, put the Mac in your bag, and whatever you left running (a build, a download, a coding agent) keeps going over your phone's hotspot. When the session ends, the Mac goes back to sleep on its own.
 
 ## Why it exists
 
@@ -25,6 +25,11 @@ A MacBook sleeps when you close the lid unless a monitor is plugged in. Keeping 
   - the Mac is running `critical`, or `serious` for 3 minutes straight
   - the battery is at 10% or below and not charging
 - When a session ends with the lid shut and no external display, it puts the Mac to sleep.
+
+**At home, on a charger**
+- "Stay awake lid-closed" keeps the Mac awake with the lid shut for as long as it's plugged in. No timer, and it leaves the Wi-Fi alone.
+- Unplugging ends it, and if the lid is shut, the Mac goes to sleep, so you can pull the cable and pack it.
+- The heat limits still apply.
 
 **Getting back to normal Wi-Fi**
 - When you open the lid, or pick "Stop and re-enable sleep", it looks for another saved network and joins the strongest one.
