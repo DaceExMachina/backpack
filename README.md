@@ -27,7 +27,7 @@ A MacBook sleeps when you close the lid unless a monitor is plugged in. Keeping 
 - When a session ends with the lid shut and no external display, it puts the Mac to sleep.
 
 **At home, on a charger**
-- "Stay awake lid-closed" keeps the Mac awake with the lid shut for as long as it's plugged in. No timer, and it leaves the Wi-Fi alone.
+- "Stay awake while lid is closed" keeps the Mac awake with the lid shut for as long as it's plugged in. No timer, and it leaves the Wi-Fi alone.
 - Unplugging ends it, and if the lid is shut, the Mac goes to sleep, so you can pull the cable and pack it.
 - The heat limits still apply.
 

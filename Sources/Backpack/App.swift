@@ -276,7 +276,7 @@ final class Backpack: NSObject, NSApplicationDelegate {
 			menu.addItem(withTitle: "Stop and re-enable sleep", action: #selector(stopNow), keyEquivalent: "").target = self
 		} else {
 			menu.addItem(startRow())
-			let plugged = menu.addItem(withTitle: "Stay awake lid-closed", action: #selector(startPluggedIn), keyEquivalent: "")
+			let plugged = menu.addItem(withTitle: "Stay awake while lid is closed", action: #selector(startPluggedIn), keyEquivalent: "")
 			plugged.target = self
 			plugged.image = NSImage(systemSymbolName: "powerplug", accessibilityDescription: nil)
 			if sleepDisabled() {
