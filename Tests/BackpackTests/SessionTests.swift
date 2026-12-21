@@ -25,9 +25,9 @@ struct SessionTests {
 
 	@Test func fairHeatIsFine() { #expect(reason(thermal: .fair) == nil) }
 
-	@Test func endsAtTenPercentOnBattery() {
-		#expect(reason(battery: 11) == nil)
-		#expect(reason(battery: 10) == .battery)
+	@Test func endsAtFivePercentOnBattery() {
+		#expect(reason(battery: 6) == nil)
+		#expect(reason(battery: 5) == .battery)
 	}
 
 	@Test func lowBatteryIsFineWhilePluggedIn() { #expect(reason(battery: 5, onBattery: false) == nil) }
