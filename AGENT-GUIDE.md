@@ -10,7 +10,7 @@ Copy the section below into your agent's instructions file (`CLAUDE.md`, `AGENTS
 
 The user may run this Mac with the lid closed in a bag, through Backpack. Backpack puts the Mac to sleep, interrupting whatever is running, when:
 - the heat reaches `critical`, or stays at `serious` for 3 minutes
-- the battery is at 10% or below and not charging
+- the battery is at 5% or below and not charging
 
 It only sleeps the Mac when the lid is shut and no external display is connected. With the lid open or a monitor plugged in, a session ending interrupts nothing, but easing off at high heat is still sensible.
 

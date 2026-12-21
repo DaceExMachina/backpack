@@ -23,7 +23,7 @@ A MacBook sleeps when you close the lid unless a monitor is plugged in. Keeping 
 - Keeps the Mac awake with the lid closed.
 - Ends early when:
   - the Mac is running `critical`, or `serious` for 3 minutes straight
-  - the battery is at 10% or below and not charging
+  - the battery is at 5% or below and not charging
 - When a session ends with the lid shut and no external display, it puts the Mac to sleep.
 
 **At home, on a charger**

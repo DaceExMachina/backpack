@@ -1,7 +1,7 @@
 // Decisions with no side effects, so the tests can check them without a Mac in a bag.
 import Foundation
 
-let LOW_BATTERY_PERCENT = 10
+let LOW_BATTERY_PERCENT = 5
 let SERIOUS_HEAT_GRACE: TimeInterval = 3 * 60
 let TICK: TimeInterval = 30
 // A session with this end time has no timer: it runs until the Mac goes on battery.
